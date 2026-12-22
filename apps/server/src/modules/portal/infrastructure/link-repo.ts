@@ -1,5 +1,5 @@
 import { schema, type Tx } from '@absah/db';
-import { and, desc, eq, gte, min, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, min, or, sql } from 'drizzle-orm';
 
 const a = schema.actionLinks;
 const e = schema.enrollments;
@@ -39,17 +39,22 @@ export async function studentOf(tx: Tx, studentId: string) {
 export async function dayOf(tx: Tx, enrollmentId: string, schoolDate: string) {
   const s = schema.attendanceSessions;
   const r = schema.attendanceRecords;
+  const slot = schema.scheduleSlots;
+  const period = schema.schedulePeriods;
   const [daily] = await tx
     .select({ status: schema.dailyAttendance.status })
     .from(schema.dailyAttendance)
     .where(and(eq(schema.dailyAttendance.enrollmentId, enrollmentId), eq(schema.dailyAttendance.schoolDate, schoolDate)));
   // Sessions the student belongs to today: the class session or a lesson they have a record in.
+  // The app numbers them in this order, so it is the order of Hari ini: without a lesson time first, then by start.
   const sessions = await tx
     .select({ mode: s.mode, status: r.status })
     .from(s)
     .leftJoin(r, and(eq(r.sessionId, s.id), eq(r.enrollmentId, enrollmentId)))
+    .leftJoin(slot, eq(slot.id, s.slotId))
+    .leftJoin(period, and(eq(period.schoolId, s.schoolId), eq(period.day, slot.day), eq(period.number, slot.period)))
     .where(and(eq(s.schoolDate, schoolDate), or(and(eq(s.ownerType, 'class'), sql`${s.ownerId} = (select class_id from enrollments where id = ${enrollmentId})`), eq(r.enrollmentId, enrollmentId))))
-    .orderBy(s.createdAt);
+    .orderBy(sql`${period.startsAt} nulls first`, asc(s.id));
   const [arrival] = await tx
     .select({ at: min(schema.gateScans.scannedAt) })
     .from(schema.gateScans)
