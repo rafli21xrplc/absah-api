@@ -460,8 +460,8 @@ siswa yang izin tidak dihitung; capability mati -> 404.
 ```text
 Tugas: modul subscription.
 Aturan bisnis (wajib, uji semuanya):
-- Rp10.000 per siswa aktif per bulan, semua fitur termasuk.
-- Prorata harian berdasarkan hari kalender: siswa yang aktif 10 dari 31 hari = 10/31 x Rp10.000.
+- Rp5.000 per siswa aktif per bulan, semua fitur termasuk.
+- Prorata harian berdasarkan hari kalender: siswa yang aktif 10 dari 31 hari = 10/31 x Rp5.000.
 - Tagihan terbit tanggal 1 untuk bulan sebelumnya, per workspace (sekolah). Koleksi (yayasan)
   hanya menampilkan gabungan, tidak menggabungkan tagihan kecuali diatur nanti.
 - Libur panjang akhir tahun ajaran tidak ditagih; libur pendek (semester, hari besar) tetap ditagih.

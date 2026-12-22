@@ -1,12 +1,12 @@
 /**
  * Workspace billing (BIL): pure rules, docs/prompts.md prompt 4.3.
- * - Rp10.000 per active student per month, every feature included.
- * - Pro rata per calendar day: active 10 of 31 days = 10/31 x Rp10.000.
+ * - Rp5.000 per active student per month, every feature included. Issued invoices keep their own unitPrice.
+ * - Pro rata per calendar day: active 10 of 31 days = 10/31 x Rp5.000.
  * - Days marked billing_exempt (long year-end break, set by the Absah team) are not billed.
  * - Rounded to the nearest rupiah on the invoice total, never per student.
  */
 
-export const PRICE_PER_STUDENT_MONTH = 10_000;
+export const PRICE_PER_STUDENT_MONTH = 5_000;
 
 /** One enrollment of a student: inclusive school dates; to null = still enrolled. */
 export interface EnrollmentPeriod {
