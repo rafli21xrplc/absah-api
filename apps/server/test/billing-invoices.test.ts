@@ -22,7 +22,7 @@ const get = (agent: Agent, path: string) => agent.get(`/api/v1${path}`).set('X-S
  * January 2027 (31 days), counted by hand:
  * ANI whole month 31; BUDI joins 16 Jan 16; CITRA leaves after 10 Jan 10;
  * DEDI changes rombel on 13 Jan (two enrollments) 31; EKA left in December 0.
- * total = round(10000 x 88 / 31) = round(28387.10) = 28387.
+ * total = round(5000 x 88 / 31) = round(14193.55) = 14194.
  */
 const STUDENTS: [string, [string, string | null][]][] = [
   ['ANI', [['2026-07-13', null]]],
@@ -86,26 +86,47 @@ describe('bil.issue-invoices', () => {
 
     const list = bodyOf<InvoiceList>(await get(admin, '/billing/invoices').expect(200));
     expect(list.items).toHaveLength(1);
-    expect(list.items[0]).toMatchObject({ month: '2027-01', total: 28_387, status: 'issued', studentCount: 4, billedDays: 88, daysInMonth: 31, exemptDays: 0, dueOn: '2027-02-15', paidAt: null });
+    expect(list.items[0]).toMatchObject({ month: '2027-01', unitPrice: 5_000, total: 14_194, status: 'issued', studentCount: 4, billedDays: 88, daysInMonth: 31, exemptDays: 0, dueOn: '2027-02-15', paidAt: null });
   });
 
   it('shows one line per billed student with the exact share', async () => {
     const [invoice] = bodyOf<InvoiceList>(await get(kepsek, '/billing/invoices').expect(200)).items;
     const detail = bodyOf<InvoiceDetail>(await get(kepsek, `/billing/invoices/${invoice?.id}`).expect(200));
     expect(detail.lines.map((l) => [l.name, l.days, l.amount])).toEqual([
-      ['ANI TAGIHAN', 31, '10000.0000'],
-      ['BUDI TAGIHAN', 16, '5161.2903'],
-      ['CITRA TAGIHAN', 10, '3225.8065'],
-      ['DEDI TAGIHAN', 31, '10000.0000'],
+      ['ANI TAGIHAN', 31, '5000.0000'],
+      ['BUDI TAGIHAN', 16, '2580.6452'],
+      ['CITRA TAGIHAN', 10, '1612.9032'],
+      ['DEDI TAGIHAN', 31, '5000.0000'],
     ]);
   });
 
   it('does not bill the long year-end break marked by the Absah team', async () => {
     expect(await setBillingExempt(school, '2027-06-21', '2027-06-30', 'Libur akhir tahun ajaran', true)).toBe(10);
-    // ANI, BUDI, DEDI: 20 of 30 days each -> round(10000 x 60 / 30) = 20000.
-    expect(await issueInvoiceForSchool(school, '2027-06', new Date('2027-07-01T00:00:00Z'))).toMatchObject({ total: 20_000 });
+    // ANI, BUDI, DEDI: 20 of 30 days each -> round(5000 x 60 / 30) = 10000.
+    expect(await issueInvoiceForSchool(school, '2027-06', new Date('2027-07-01T00:00:00Z'))).toMatchObject({ total: 10_000 });
     const june = bodyOf<InvoiceList>(await get(admin, '/billing/invoices').expect(200)).items.find((i) => i.month === '2027-06');
     expect(june).toMatchObject({ exemptDays: 10, billedDays: 60, studentCount: 3 });
+  });
+
+  it('leaves a month issued at the old tariff as it is when issued again', async () => {
+    const studentId = await withTenant({ schoolId: school, userId: null }, async (tx) => {
+      const [student] = await tx.select({ id: schema.students.id }).from(schema.students).limit(1);
+      const [old] = await tx
+        .insert(schema.invoices)
+        .values({ schoolId: school, month: '2026-12', daysInMonth: 31, unitPrice: 10_000, exemptDays: 0, studentCount: 1, billedDays: 31, total: 10_000, dueOn: '2027-01-15' })
+        .returning();
+      await tx.insert(schema.invoiceLines).values({ schoolId: school, invoiceId: old?.id ?? '', studentId: student?.id ?? '', days: 31, amount: '10000.0000' });
+      return student?.id;
+    });
+
+    // December has billable students, so only the (school, month) guard stops a second invoice.
+    expect(await issueInvoiceForSchool(school, '2026-12', new Date('2027-01-07T00:00:00Z'))).toBeNull();
+
+    const december = bodyOf<InvoiceList>(await get(admin, '/billing/invoices').expect(200)).items.filter((i) => i.month === '2026-12');
+    expect(december).toHaveLength(1);
+    expect(december[0]).toMatchObject({ unitPrice: 10_000, total: 10_000, billedDays: 31, studentCount: 1 });
+    const detail = bodyOf<InvoiceDetail>(await get(admin, `/billing/invoices/${december[0]?.id}`).expect(200));
+    expect(detail.lines.map((l) => [l.studentId, l.days, l.amount])).toEqual([[studentId, 31, '10000.0000']]);
   });
 
   it('issues nothing for a school without students', async () => {

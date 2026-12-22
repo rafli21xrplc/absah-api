@@ -62,6 +62,7 @@ beforeAll(async () => {
   await enableTotp(admin);
   await signIn(kepsek, k.email).expect(200);
   await signIn(guru, g.email).expect(200);
+  // Invoices issued at the old Rp10.000 tariff: round(10000 x 88 / 31) = 28387. They are paid as issued.
   const rows = await withTenant({ schoolId: school, userId: null }, (tx) =>
     tx
       .insert(schema.invoices)
@@ -147,6 +148,10 @@ describe('gateway', () => {
     expect(rows[0]).toMatchObject({ providerTxnId: txn('tx-1'), paidAt: new Date('2027-02-03T02:00:00.000Z') });
     const [invoice] = await withTenant({ schoolId: school, userId: null }, (tx) => tx.select().from(schema.invoices).where(eq(schema.invoices.id, invoices.jan)));
     expect(invoice).toMatchObject({ status: 'paid', paidAt: new Date('2027-02-03T02:00:00.000Z') });
+    // The old invoice still reads with its own price and total, not the current tariff.
+    const shown = await admin.get(`/api/v1/billing/invoices/${invoices.jan}`).set('X-School-Id', school).expect(200);
+    expect(shown.body).toMatchObject({ status: 'paid', unitPrice: 10_000, total: 28_387 });
+    expect(bodyOf<PaymentList>(await payments(admin, invoices.jan).expect(200)).items.find((p) => p.status === 'paid')?.amount).toBe(28_387);
     const res = await pay(admin, invoices.jan, { method: 'qris' }).expect(409);
     expect((res.body as { details: { reason: string } }).details.reason).toBe('already_paid');
   });
