@@ -51,6 +51,34 @@ async function access(tx: Tx, actor: Actor, studentId: string) {
   return { student, role, admin: admin && !role };
 }
 
+/** The role the actor posts as: participants only, the admin reads. */
+async function posterRole(tx: Tx, actor: Actor, studentId: string): Promise<LiaisonSenderRole> {
+  const { role } = await access(tx, actor, studentId);
+  if (!role) throw new ForbiddenError('Admin hanya dapat membaca buku penghubung.');
+  return role;
+}
+
+/** The actor's own message, in a thread they may still open. */
+async function ownMessage(tx: Tx, actor: Actor, messageId: string) {
+  const m = await lockMessage(tx, messageId);
+  if (!m || m.senderId !== actor.userId) throw new NotFoundError('Pesan tidak ditemukan.');
+  await access(tx, actor, m.studentId);
+  return m;
+}
+
+// A replayed answer is the whole thread and never reaches the use case: these ask the same questions it does.
+export function assertCanPost(actor: Actor, studentId: string): Promise<void> {
+  return withTenant(scope(actor), async (tx) => {
+    await posterRole(tx, actor, studentId);
+  });
+}
+
+export function assertCanRetract(actor: Actor, messageId: string): Promise<void> {
+  return withTenant(scope(actor), async (tx) => {
+    await ownMessage(tx, actor, messageId);
+  });
+}
+
 async function view(tx: Tx, actor: Actor, auditCtx: AuditContext, studentId: string, now: Date): Promise<LiaisonThread> {
   const { student, role, admin } = await access(tx, actor, studentId);
   const threadId = await threadIdOf(tx, studentId);
@@ -85,8 +113,7 @@ export function getThread(actor: Actor, auditCtx: AuditContext, studentId: strin
 /** A participant writes; the thread is created with the first message. */
 export function postMessage(actor: Actor, auditCtx: AuditContext, studentId: string, input: PostLiaisonMessageRequest, now = new Date()): Promise<LiaisonThread> {
   return withTenant(scope(actor), async (tx) => {
-    const { role } = await access(tx, actor, studentId);
-    if (!role) throw new ForbiddenError('Admin hanya dapat membaca buku penghubung.');
+    const role = await posterRole(tx, actor, studentId);
     const threadId = await ensureThread(tx, actor.schoolId, studentId);
     const id = uuidv7();
     await insertMessage(tx, { id, schoolId: actor.schoolId, threadId, senderId: actor.userId, senderRole: role, body: input.body });
@@ -107,8 +134,7 @@ export function readThread(actor: Actor, studentId: string, now = new Date()): P
 /** The sender takes a message back within 15 minutes; it stays stored (admin, disputes). */
 export function retract(actor: Actor, auditCtx: AuditContext, messageId: string, now = new Date()): Promise<LiaisonThread> {
   return withTenant(scope(actor), async (tx) => {
-    const m = await lockMessage(tx, messageId);
-    if (!m || m.senderId !== actor.userId) throw new NotFoundError('Pesan tidak ditemukan.');
+    const m = await ownMessage(tx, actor, messageId);
     if (m.retractedAt) return view(tx, actor, auditCtx, m.studentId, now);
     if (now.getTime() - m.createdAt.getTime() >= RETRACT_MS) throw new ConflictError(`Pesan hanya bisa ditarik dalam ${LIAISON_RETRACT_MINUTES} menit.`);
     await retractMessage(tx, messageId, now);
