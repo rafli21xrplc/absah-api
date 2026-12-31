@@ -38,6 +38,14 @@ export async function listActiveMemberships(userId: string): Promise<MembershipS
   return [...bySchool.values()];
 }
 
+/** Every membership of one user in any status. Runs under withUser RLS (own rows only). */
+export function membershipsOfUser(userId: string) {
+  const m = schema.memberships;
+  return withUser(userId, (tx) =>
+    tx.select({ schoolId: m.schoolId, role: m.role, status: m.status }).from(m).where(eq(m.userId, userId)).orderBy(m.schoolId, m.role),
+  );
+}
+
 export interface SchoolMemberRow {
   membershipId: string;
   userId: string;
