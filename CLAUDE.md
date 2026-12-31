@@ -921,11 +921,16 @@ e-Rapor / RDM = report-card systems (MoE / madrasah); yayasan = foundation ownin
   them outside the repo and delete them after go-live.
 
 ## Workspace billing (BIL, modules/subscription, packages/db/src/schema/subscription.ts)
-- Pure rules in domain/invoice.ts computeInvoice(enrollments, exemptDays, month): Rp5.000 per active
-  student per month, pro rata per calendar day (active days / days in month), a student counts once per
-  day across enrollments, billing_exempt days are not billed, rounded once on the total (never per
-  student). Table tests in invoice.test.ts; change the rules only together with them. The tariff is
-  PRICE_PER_STUDENT_MONTH only; an issued invoice keeps its stored unitPrice and is never recomputed.
+- Pure rules in domain/invoice.ts computeInvoice(enrollments, exemptDays, month): tiered per active student per
+  month (Rp2.500 for students 1-300, Rp2.000 for 301-600, Rp1.500 above; HARGA-02, ADR 0007), pro rata per
+  calendar day, a student counts once per day across enrollments, billing_exempt days are not billed, rounded
+  once on the total (never per student). With B billed student-days, D days in the month and E = D - exempt days,
+  a tier holds up to upTo x E student-days (tierDays) and total = round(sum(price x days) / D); every
+  student-day carries the same share on the lines. Table tests in invoice.test.ts; change the rules only
+  together with them. The tariff is SUBSCRIPTION_TIERS (@absah/contracts) only; an issued invoice copies it into
+  invoices.tiers (null = older invoice at one unitPrice), is shown from that copy and is never recomputed.
+  unit_price of a tiered invoice is the first tier's price, not a multiplier. InvoiceDetail.tiers carries the
+  per-tier breakdown: the app does not calculate money.
 - invoices (one per school and month, whole rupiah, status issued|paid|void), invoice_lines (days +
   exact share numeric(14,4)), payments (VA/QRIS attempt; unique (provider, provider_txn_id) so a
   webhook delivered twice records one payment). The app role cannot delete invoices or lines, nor
@@ -940,19 +945,21 @@ e-Rapor / RDM = report-card systems (MoE / madrasah); yayasan = foundation ownin
 - Ops: `pnpm --filter @absah/server billing:exempt --school <id> --from --to [--name] [--remove]`
   (owner role) marks a long year-end break as exempt holidays; short breaks stay billed.
   `billing:issue --school <id> --month YYYY-MM` issues one month now (idempotent; ops, e2e).
-- One-off Rp10.000 -> Rp5.000 correction: `pnpm --filter @absah/server billing:reprice (--school <id> |
-  --all) [--apply]`, owner role in DATABASE_URL (domain/reprice.ts, application/reprice.ts). Order:
-  (1) deploy the Rp5.000 code to API and worker, so no new Rp10.000 invoice is issued; (2) dry run
-  (no --apply) and keep the output; (3) the owner reviews repriced, moneyReceived and skipped;
-  (4) run again with --apply; (5) a dry run afterwards lists no repriced rows.
-  Unpaid invoices are recomputed from their stored line days (number and month kept, line shares
-  updated), audited billing.invoice_repriced with before/after. Never changed: paid or partly paid
-  (also money only announced by webhook) -> moneyReceived with difference, for a credit / refund
-  decision; void (counted); skipped payment_opening (worker not done), payment_open (VA / QRIS
-  payable until openUntil: run again after it expires, there is no cancel), lines_mismatch (check by
-  hand), error (exit code 1, run again). Every run also lists overpaid: invoices at Rp5.000 that
-  received more than their total (e.g. an old VA paid afterwards), for the same owner decision; run
-  a dry run again once bil.apply-payments has caught up.
+- Correction of older one-price invoices (tiers null, Rp10.000 or Rp5.000) to the tiered tariff:
+  `pnpm --filter @absah/server billing:reprice (--school <id> | --all)` is a dry run; applying needs
+  `--apply --decision <reference>` and MUST wait for the owner's answer to K1 (HARGA-02); owner role in
+  DATABASE_URL (domain/reprice.ts, application/reprice.ts). Order: (1) deploy the tiered code to API and
+  worker; (2) dry run and keep the output; (3) the owner reviews repriced, moneyReceived and skipped and
+  decides; (4) run with --apply --decision; (5) a dry run afterwards lists no repriced rows. Unpaid
+  invoices are recomputed from their stored student-days (number and month kept, tiers, unit_price, total
+  and line shares written), audited billing.invoice_repriced with before/after and the decision. Never
+  changed: already tiered (which makes a rerun safe); paid or partly paid (also money only announced by
+  webhook) -> moneyReceived with difference, for a credit / refund decision; void (counted); skipped
+  unexpected_price, payment_opening (worker not done), payment_open (VA / QRIS payable until openUntil:
+  run again after it expires, there is no cancel), lines_mismatch (lines do not explain the old total, or
+  more student-days than possible: check by hand), error (exit code 1, run again). Every run also lists
+  overpaid: tiered invoices that received more than their total (e.g. an old VA paid afterwards), for the
+  same owner decision; run a dry run again once bil.apply-payments has caught up.
 - Payments (shared/payments PaymentProvider; PAYMENT_PROVIDER none|fake, fake refused in production,
   PAYMENT_WEBHOOK_SECRET required with a gateway; a real gateway adapter comes with its sandbox account):
   POST /billing/invoices/{id}/payments { method va|qris } (admin, idempotent, 202, audited; reuses an

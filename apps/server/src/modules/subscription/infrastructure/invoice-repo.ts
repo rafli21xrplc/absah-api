@@ -30,6 +30,7 @@ export async function insertInvoice(tx: Tx, schoolId: string, computed: Computed
       month: computed.month,
       daysInMonth: computed.daysInMonth,
       unitPrice: computed.unitPrice,
+      tiers: computed.tiers,
       exemptDays: computed.exemptDays,
       studentCount: computed.lines.length,
       billedDays: computed.billedDays,
@@ -67,8 +68,9 @@ export type InvoiceRow = Awaited<ReturnType<typeof listInvoices>>[number];
 
 export const listInvoices = (tx: Tx) => tx.select(invoiceColumns).from(inv).orderBy(desc(inv.month));
 
+/** One invoice with the tariff it was issued at (only the detail shows it). */
 export async function findInvoice(tx: Tx, id: string) {
-  const [row] = await tx.select(invoiceColumns).from(inv).where(eq(inv.id, id));
+  const [row] = await tx.select({ ...invoiceColumns, tiers: inv.tiers }).from(inv).where(eq(inv.id, id));
   return row ?? null;
 }
 

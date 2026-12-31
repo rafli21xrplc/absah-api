@@ -1,8 +1,10 @@
+import { SUBSCRIPTION_TIERS, type SubscriptionTier } from '@absah/contracts';
 import type { Tx } from '@absah/db';
 import { audit } from '../../../shared/audit';
 import { withPlatform, withTenant } from '../../../shared/db';
-import { linesMatch, REPRICE_FROM, REPRICE_TO, totalAt } from '../domain/reprice';
-import { announcedMoney, invoicesAtPrice, lineDays, repriceInvoiceRow, repricePayments, repriceSchools, writeRepricing } from '../infrastructure/reprice-repo';
+import { tieredNumerator } from '../domain/invoice';
+import { billableDays, linesMatch, REPRICE_FROM, repricedTotal } from '../domain/reprice';
+import { announcedMoney, invoicesByTariff, lineDays, repriceInvoiceRow, repricePayments, repriceSchools, writeRepricing } from '../infrastructure/reprice-repo';
 
 interface Ref {
   schoolId: string;
@@ -12,6 +14,8 @@ interface Ref {
 }
 
 export type SkipReason =
+  /** Issued at a price this correction does not know. */
+  | 'unexpected_price'
   /** A VA / QRIS is still being opened by the worker. */
   | 'payment_opening'
   /** A VA / QRIS at the old amount is still payable until openUntil. */
@@ -23,23 +27,23 @@ export type SkipReason =
 
 export interface RepriceReport {
   mode: 'dry_run' | 'applied';
-  fromUnitPrice: number;
-  toUnitPrice: number;
+  /** The tariff the invoices move to. */
+  tiers: readonly SubscriptionTier[];
   /** Changed (applied) or would change (dry run). */
-  repriced: (Ref & { billedDays: number; oldTotal: number; newTotal: number })[];
+  repriced: (Ref & { billedDays: number; oldUnitPrice: number; oldTotal: number; newTotal: number })[];
   /** Money already received: never changed. difference = received - newTotal (credit / refund, owner decides). */
   moneyReceived: (Ref & { status: string; oldTotal: number; newTotal: number; received: number; difference: number })[];
   skipped: (Ref & { reason: SkipReason; oldTotal?: number; openUntil?: string })[];
   voidUntouched: number;
   /**
-   * Invoices at the new price that received more than their total, e.g. an old VA paid after the
+   * Tiered invoices that received more than their total, e.g. an old VA paid after the
    * repricing. List only: nothing is changed (credit / refund, owner decides).
    */
   overpaid: (Ref & { status: string; total: number; received: number; excess: number })[];
 }
 
 type Outcome =
-  | { kind: 'repriced'; row: Pick<RepriceReport['repriced'][number], 'billedDays' | 'oldTotal' | 'newTotal'> }
+  | { kind: 'repriced'; row: Pick<RepriceReport['repriced'][number], 'billedDays' | 'oldUnitPrice' | 'oldTotal' | 'newTotal'> }
   | { kind: 'moneyReceived'; row: Pick<RepriceReport['moneyReceived'][number], 'status' | 'oldTotal' | 'newTotal' | 'received' | 'difference'> }
   | { kind: 'skipped'; row: Pick<RepriceReport['skipped'][number], 'reason' | 'oldTotal' | 'openUntil'> }
   | null;
@@ -64,16 +68,21 @@ async function overpaidOne(tx: Tx, invoiceId: string): Promise<Pick<RepriceRepor
   return received > invoice.total ? { status: invoice.status, total: invoice.total, received, excess: received - invoice.total } : null;
 }
 
+/** The owner decision an applied change rests on; kept in the audit log. */
+export interface RepriceApproval {
+  decision: string;
+}
+
 /** One invoice, one transaction. With apply, the payments and the invoice stay locked until commit. */
-async function repriceOne(tx: Tx, schoolId: string, invoiceId: string, apply: boolean, now: Date): Promise<Outcome> {
+async function repriceOne(tx: Tx, schoolId: string, invoiceId: string, apply: RepriceApproval | undefined, now: Date): Promise<Outcome> {
   // Lock order as in bil.apply-payments (payment, then invoice), so the two cannot deadlock.
   if (apply) await repricePayments(tx, invoiceId, true);
-  const invoice = await repriceInvoiceRow(tx, invoiceId, apply);
-  if (!invoice || invoice.unitPrice !== REPRICE_FROM || invoice.status === 'void') return null;
+  const invoice = await repriceInvoiceRow(tx, invoiceId, apply !== undefined);
+  if (!invoice || invoice.tiers || invoice.status === 'void') return null;
   // Read again after the invoice lock: POST .../payments may have added an attempt while we waited.
   const attempts = await repricePayments(tx, invoiceId, false);
-  const newTotal = totalAt(REPRICE_TO, invoice.billedDays, invoice.daysInMonth);
-  const oldTotal = invoice.total;
+  const newTotal = repricedTotal(invoice);
+  const { total: oldTotal, unitPrice: oldUnitPrice } = invoice;
 
   const money = await moneyOf(tx, attempts);
   if (invoice.status === 'paid' || money.length > 0) {
@@ -82,6 +91,7 @@ async function repriceOne(tx: Tx, schoolId: string, invoiceId: string, apply: bo
     return { kind: 'moneyReceived', row: { status, oldTotal, newTotal, received, difference: received - newTotal } };
   }
 
+  if (!REPRICE_FROM.includes(oldUnitPrice)) return { kind: 'skipped', row: { reason: 'unexpected_price', oldTotal } };
   if (attempts.some((a) => a.status === 'requested')) return { kind: 'skipped', row: { reason: 'payment_opening', oldTotal } };
   // A pending charge past expires_at reads expired everywhere (application/payments.ts).
   const open = attempts.find((a) => a.status === 'pending' && !(a.expiresAt && a.expiresAt <= now));
@@ -91,28 +101,30 @@ async function repriceOne(tx: Tx, schoolId: string, invoiceId: string, apply: bo
   if (!linesMatch(invoice, days)) return { kind: 'skipped', row: { reason: 'lines_mismatch', oldTotal } };
 
   if (apply) {
-    await writeRepricing(tx, schoolId, invoiceId, REPRICE_TO, newTotal, invoice.daysInMonth);
+    const priced = { tiers: SUBSCRIPTION_TIERS, unitPrice: SUBSCRIPTION_TIERS[0]?.price ?? 0, total: newTotal };
+    const share = { numerator: tieredNumerator(SUBSCRIPTION_TIERS, invoice.billedDays, billableDays(invoice)), divisor: invoice.daysInMonth * invoice.billedDays };
+    await writeRepricing(tx, schoolId, invoiceId, priced, share);
     await audit(tx, { schoolId, actorUserId: null, requestId: null, ip: null }, 'billing.invoice_repriced', { type: 'invoice', id: invoiceId }, {
-      before: { unitPrice: REPRICE_FROM, total: oldTotal },
-      after: { unitPrice: REPRICE_TO, total: newTotal },
+      before: { unitPrice: oldUnitPrice, total: oldTotal },
+      after: { ...priced, decision: apply.decision },
     });
   }
-  return { kind: 'repriced', row: { billedDays: invoice.billedDays, oldTotal, newTotal } };
+  return { kind: 'repriced', row: { billedDays: invoice.billedDays, oldUnitPrice, oldTotal, newTotal } };
 }
 
 /**
- * Ops (Absah team): billing:reprice. Dry run unless apply. Safe to repeat: a repriced invoice no
- * longer carries the old price. Reads and audit run under the school's RLS (withTenant).
+ * Ops (Absah team): billing:reprice. Dry run unless apply. Safe to repeat: a repriced invoice
+ * carries its tariff and is left alone. Reads and audit run under the school's RLS (withTenant).
  */
-export async function repriceInvoices(options: { schoolId?: string; apply?: boolean; now?: Date; onError?: (err: unknown, invoiceId: string) => void } = {}): Promise<RepriceReport> {
-  const { schoolId, apply = false, now = new Date() } = options;
-  const report: RepriceReport = { mode: apply ? 'applied' : 'dry_run', fromUnitPrice: REPRICE_FROM, toUnitPrice: REPRICE_TO, repriced: [], moneyReceived: [], skipped: [], voidUntouched: 0, overpaid: [] };
+export async function repriceInvoices(options: { schoolId?: string; apply?: RepriceApproval; now?: Date; onError?: (err: unknown, invoiceId: string) => void } = {}): Promise<RepriceReport> {
+  const { schoolId, apply, now = new Date() } = options;
+  const report: RepriceReport = { mode: apply ? 'applied' : 'dry_run', tiers: SUBSCRIPTION_TIERS, repriced: [], moneyReceived: [], skipped: [], voidUntouched: 0, overpaid: [] };
   // withPlatform: an ops command that lists schools across tenants; each invoice runs in withTenant.
   const schools = await withPlatform((tx) => repriceSchools(tx, schoolId));
   if (schoolId && schools.length === 0) throw new Error(`school not found: ${schoolId}`);
   for (const school of schools) {
     const tenant = { schoolId: school.id, userId: null };
-    for (const invoice of await withTenant(tenant, (tx) => invoicesAtPrice(tx, REPRICE_FROM))) {
+    for (const invoice of await withTenant(tenant, (tx) => invoicesByTariff(tx, false))) {
       const ref: Ref = { schoolId: school.id, school: school.name, invoiceId: invoice.id, month: invoice.month };
       if (invoice.status === 'void') {
         report.voidUntouched += 1;
@@ -128,7 +140,7 @@ export async function repriceInvoices(options: { schoolId?: string; apply?: bool
         report.skipped.push({ ...ref, reason: 'error' });
       }
     }
-    for (const invoice of await withTenant(tenant, (tx) => invoicesAtPrice(tx, REPRICE_TO))) {
+    for (const invoice of await withTenant(tenant, (tx) => invoicesByTariff(tx, true))) {
       const over = await withTenant(tenant, (tx) => overpaidOne(tx, invoice.id));
       if (over) report.overpaid.push({ schoolId: school.id, school: school.name, invoiceId: invoice.id, month: invoice.month, ...over });
     }
