@@ -3,10 +3,12 @@ import { IDEMPOTENCY_KEY_HEADER, IDEMPOTENT_REPLAYED_HEADER, IdempotencyKey } fr
 import { schema, sensitive, type Tx } from '@absah/db';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import type { Request, RequestHandler, Response } from 'express';
+import { authorize } from './authorize';
 import { canonicalJson } from './canonical-json';
-import { getCtx } from './context';
+import { getActor, getCtx } from './context';
 import { withTenant } from './db';
-import { IdempotencyInProgressError, IdempotencyKeyReusedError, ValidationError } from './errors';
+import { ConflictError, IdempotencyInProgressError, IdempotencyKeyReusedError, ValidationError } from './errors';
+import type { Policy } from './policy';
 
 /** How long a key (and its stored response) is kept. */
 export const IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
@@ -32,8 +34,10 @@ type Claim =
  * double-apply also need a natural guard (unique constraint or state check), as membership
  * status changes have.
  *
- * A replay never reaches the handler, so checks made inside a use case do not run again. A route
- * whose answer only some people may read passes authorizeReplay.
+ * A replay never reaches the handler, so checks made inside a use case do not run again. Every route
+ * therefore names its authorizeReplay: the rule of its use case, about rights only, never about the
+ * state of the data (or replayToCaller). A route whose answer holds a secret also passes answer
+ * 'once': its success is kept without the body and a resend gets 409 shown_once (ADR 0006).
  */
 /** The caller an Idempotency-Key belongs to: the signed-in user by default. */
 export type IdempotencyScopeOf = (req: Request) => Scope;
@@ -43,13 +47,29 @@ const userScope: IdempotencyScopeOf = (req) => {
   return { schoolId: ctx.schoolId, userId: ctx.userId };
 };
 
+/**
+ * Throws what a new request would get (403 or 404) to refuse the caller. `kept` is the stored answer
+ * (parsed), for answers whose rows the request alone does not name.
+ */
+export type ReplayCheck = (req: Request, kept: unknown) => void | Promise<void>;
+
+/** For routes whose use case asks only for a role: the same policy, asked again. */
+export const replayAllowedBy = (policy: Policy): ReplayCheck => (req) => authorize(getActor(req), policy);
+
+/** Named exception: the answer is only about the caller, or their right was checked before idempotent(). */
+export const replayToCaller: ReplayCheck = () => undefined;
+
 export interface IdempotencyOptions {
-  /** Runs only when a stored answer is about to be replayed; throw to refuse the caller. */
-  authorizeReplay?: (req: Request) => void | Promise<void>;
+  /** Runs only when a stored answer is about to be replayed. */
+  authorizeReplay: ReplayCheck;
+  /** Who owns the keys, e.g. a kiosk device (kioskIdempotencyScope); the signed-in user by default. */
+  scopeOf?: IdempotencyScopeOf;
+  /** 'once' for answers that hold a secret; 'stored' by default. */
+  answer?: 'stored' | 'once';
 }
 
-/** scopeOf: who owns the keys, e.g. a kiosk device (kioskIdempotencyScope) instead of a user. */
-export function idempotent(scopeOf: IdempotencyScopeOf = userScope, options: IdempotencyOptions = {}): RequestHandler {
+export function idempotent({ authorizeReplay, scopeOf = userScope, answer = 'stored' }: IdempotencyOptions): RequestHandler {
+  const once = (status: number) => answer === 'once' && status < 300;
   return async (req, res, next) => {
     try {
       const raw = req.get(IDEMPOTENCY_KEY_HEADER);
@@ -65,14 +85,19 @@ export function idempotent(scopeOf: IdempotencyScopeOf = userScope, options: Ide
       const claim = await claimKey(scope, parsed.data, requestHash(req));
 
       if (claim.kind === 'replay') {
-        await options.authorizeReplay?.(req);
+        await authorizeReplay(req, claim.body === null ? null : (JSON.parse(claim.body) as unknown));
+        res.setHeader('Cache-Control', 'no-store');
+        // Also for rows that still hold a secret: the body is never sent again.
+        if (once(claim.status)) {
+          throw new ConflictError('Permintaan ini sudah diproses. Rahasianya hanya tampil sekali. Buat yang baru.', { reason: 'shown_once' });
+        }
         res.setHeader(IDEMPOTENT_REPLAYED_HEADER, 'true');
         if (claim.body === null) res.status(claim.status).end();
         else res.status(claim.status).type('application/json').send(claim.body);
         return;
       }
 
-      captureResponse(req, res, scope, claim.id);
+      captureResponse(req, res, scope, claim.id, (status, body) => (once(status) ? null : body));
       next();
     } catch (err) {
       next(err);
@@ -139,7 +164,7 @@ function keyFilter(scope: Scope, key: string) {
  * Stores the response before it is sent, so a client that retries right after getting an answer
  * sees the replay, never a 409. res.send/end without json() is covered on 'finish' (body null).
  */
-function captureResponse(req: Request, res: Response, scope: Scope, id: string): void {
+function captureResponse(req: Request, res: Response, scope: Scope, id: string, keep: (status: number, body: string | null) => string | null): void {
   let settled = false;
   const settle = (tx: (t: Tx) => Promise<unknown>) => {
     settled = true;
@@ -147,8 +172,9 @@ function captureResponse(req: Request, res: Response, scope: Scope, id: string):
       req.log.error({ err, requestId: req.requestId }, 'idempotency: failed to store result');
     });
   };
-  const store = (status: number, body: string | null) =>
-    status >= 500
+  const store = (status: number, sent: string | null) => {
+    const body = keep(status, sent);
+    return status >= 500
       ? settle((tx) => tx.delete(schema.idempotencyKeys).where(eq(schema.idempotencyKeys.id, id)))
       : settle((tx) =>
           tx
@@ -161,6 +187,7 @@ function captureResponse(req: Request, res: Response, scope: Scope, id: string):
             })
             .where(eq(schema.idempotencyKeys.id, id)),
         );
+  };
 
   const json = res.json.bind(res);
   res.json = (body: unknown) => {

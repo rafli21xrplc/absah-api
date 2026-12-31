@@ -9,13 +9,16 @@ import { boardByClass } from '../domain/board';
 import { canRecordArrivals, canSeeGateToday } from '../domain/policies';
 import { activeStudent, excusedOn, studentsWithArrival } from '../infrastructure/arrival-repo';
 import { insertScan } from '../infrastructure/scan-repo';
+import { authorize } from '../../../shared/authorize';
 
 const scope = (actor: Actor) => ({ schoolId: actor.schoolId, userId: actor.userId });
 const minutes = (hhmm: string) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5));
 
+export const assertMayRecordArrivals = (actor: Actor) => authorize(actor, canRecordArrivals, 'Kedatangan manual dicatat oleh guru piket.');
+
 /** Piket enters an arrival without a card scan (GRB-05): today only, reason required, audited. */
 export function recordManualArrival(actor: Actor, auditCtx: AuditContext, timezone: string, input: ManualArrivalRequest): Promise<Arrival> {
-  if (!canRecordArrivals.allows(actor)) throw new ForbiddenError('Kedatangan manual dicatat oleh guru piket.');
+  assertMayRecordArrivals(actor);
   const now = new Date();
   const arrivedAt = input.arrivedAt ? new Date(input.arrivedAt) : now;
   const today = schoolDate(timezone, now);

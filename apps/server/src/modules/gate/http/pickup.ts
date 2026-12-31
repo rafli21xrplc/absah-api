@@ -7,8 +7,8 @@ import { sendContract } from '../../../shared/http';
 import { idempotent } from '../../../shared/idempotency';
 import type { ObjectStorage } from '../../../shared/storage';
 import { resolveContext, type Auth } from '../../platform';
-import { listPickups, staffDecidePickup, unlistedPhotoLink } from '../application/unlisted-pickups';
-import { createPickupPhoto, decidePickupGuardian, pickupGuardianQueue, pickupPhotoLink, registerPickupGuardian, studentPickupGuardians } from '../application/pickup-guardians';
+import { assertMayDecidePickup, listPickups, staffDecidePickup, unlistedPhotoLink } from '../application/unlisted-pickups';
+import { assertMayActOnPickup, assertMayNamePickup, createPickupPhoto, decidePickupGuardian, pickupGuardianQueue, pickupPhotoLink, registerPickupGuardian, studentPickupGuardians } from '../application/pickup-guardians';
 
 const timezoneOf = (req: Request) => {
   const ctx = getCtx(req);
@@ -19,14 +19,23 @@ const timezoneOf = (req: Request) => {
 export function pickupRouter(auth: Auth, storage: ObjectStorage): Router {
   const router = Router();
   const pickup = [resolveContext(auth, { school: 'required' }), requireCap('gate.pickup')];
+  const photoWrite = idempotent({ authorizeReplay: (req) => assertMayNamePickup(getActor(req), CreatePickupPhotoRequest.parse(req.body).studentId) });
+  const registerWrite = idempotent({ authorizeReplay: (req) => assertMayNamePickup(getActor(req), StudentIdParam.parse(req.params).studentId) });
+  const actionWrite = idempotent({
+    authorizeReplay: (req) => {
+      const { pickupGuardianId, action } = PickupGuardianActionParam.parse(req.params);
+      return assertMayActOnPickup(getActor(req), pickupGuardianId, action);
+    },
+  });
+  const decideWrite = idempotent({ authorizeReplay: (req) => assertMayDecidePickup(getActor(req), PickupEventActionParam.parse(req.params).pickupEventId) });
 
-  router.post('/pickup-guardian-photos', ...pickup, idempotent(), async (req, res) => {
+  router.post('/pickup-guardian-photos', ...pickup, photoWrite, async (req, res) => {
     sendContract(res, CreatePickupPhotoResponse, await createPickupPhoto(getActor(req), storage, CreatePickupPhotoRequest.parse(req.body)));
   });
   router.get('/students/:studentId/pickup-guardians', ...pickup, async (req, res) => {
     sendContract(res, PickupGuardianList, await studentPickupGuardians(getActor(req), StudentIdParam.parse(req.params).studentId));
   });
-  router.post('/students/:studentId/pickup-guardians', ...pickup, idempotent(), async (req, res) => {
+  router.post('/students/:studentId/pickup-guardians', ...pickup, registerWrite, async (req, res) => {
     const actor = getActor(req);
     const { studentId } = StudentIdParam.parse(req.params);
     sendContract(res, PickupGuardian, await registerPickupGuardian(actor, auditContext(req, actor), storage, studentId, CreatePickupGuardianRequest.parse(req.body)), 201);
@@ -38,7 +47,7 @@ export function pickupRouter(auth: Auth, storage: ObjectStorage): Router {
     const actor = getActor(req);
     sendContract(res, PickupPhotoLink, await pickupPhotoLink(actor, auditContext(req, actor), storage, PickupGuardianIdParam.parse(req.params).pickupGuardianId));
   });
-  router.post('/pickup-guardians/:pickupGuardianId/:action', ...pickup, idempotent(), async (req, res) => {
+  router.post('/pickup-guardians/:pickupGuardianId/:action', ...pickup, actionWrite, async (req, res) => {
     const actor = getActor(req);
     const { pickupGuardianId, action } = PickupGuardianActionParam.parse(req.params);
     sendContract(res, PickupGuardian, await decidePickupGuardian(actor, auditContext(req, actor), pickupGuardianId, action));
@@ -52,7 +61,7 @@ export function pickupRouter(auth: Auth, storage: ObjectStorage): Router {
     const actor = getActor(req);
     sendContract(res, PickupPhotoLink, await unlistedPhotoLink(actor, auditContext(req, actor), storage, PickupEventIdParam.parse(req.params).pickupEventId));
   });
-  router.post('/pickups/:pickupEventId/:action', ...pickup, idempotent(), async (req, res) => {
+  router.post('/pickups/:pickupEventId/:action', ...pickup, decideWrite, async (req, res) => {
     const actor = getActor(req);
     const { pickupEventId, action } = PickupEventActionParam.parse(req.params);
     sendContract(res, PickupEvent, await staffDecidePickup(actor, auditContext(req, actor), timezoneOf(req), pickupEventId, action));

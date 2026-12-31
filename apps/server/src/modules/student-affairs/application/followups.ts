@@ -34,6 +34,19 @@ function view(r: TaskRow): FollowupTask {
 /** Leaders and BK see every task; a wali kelas the tasks of the class they lead. */
 const mayHandle = (actor: Actor, r: Pick<TaskRow, 'homeroomTeacherId'>) => canSeeAllFollowups.allows(actor) || r.homeroomTeacherId === actor.userId;
 
+async function handleableTask(tx: Tx, actor: Actor, id: string): Promise<TaskRow> {
+  const task = await findTask(tx, id);
+  if (!task || !mayHandle(actor, task)) throw notFound();
+  return task;
+}
+
+export function assertCanCompleteFollowup(actor: Actor, id: string): Promise<void> {
+  authorize(actor, canFollowUp);
+  return withTenant(scope(actor), async (tx) => {
+    await handleableTask(tx, actor, id);
+  });
+}
+
 /**
  * Called right after a pelanggaran is stored, inside the same transaction. Takes the per-student lock first
  * (so the "before" total cannot miss a concurrent entry), then makes one task for each active tier the new
@@ -66,8 +79,7 @@ export function listFollowups(actor: Actor, status: FollowupStatus | undefined):
 export function completeFollowup(actor: Actor, auditCtx: AuditContext, id: string, input: CompleteFollowupRequest, now = new Date()): Promise<FollowupTask> {
   authorize(actor, canFollowUp);
   return withTenant(scope(actor), async (tx) => {
-    const task = await findTask(tx, id);
-    if (!task || !mayHandle(actor, task)) throw notFound();
+    await handleableTask(tx, actor, id);
     if (!(await completeTask(tx, id, actor.userId, input.note || null, now))) throw new ConflictError('Tugas ini sudah selesai.', { reason: 'already_done' });
     await audit(tx, auditCtx, 'ksw.followup_completed', { type: 'followup_task', id }, { before: { status: 'open' }, after: { status: 'done' } });
     const row = await findTask(tx, id);

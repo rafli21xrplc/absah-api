@@ -72,13 +72,27 @@ export function exceptionMap(students: { enrollmentId: string }[], input: Submit
   return exceptions;
 }
 
+const NOT_THE_FILLER = 'Sesi ini diisi oleh guru pengampu atau wali kelas.';
+
+/** The session, when the actor may see it (else 404) and fill it (else 403). */
+export async function fillableSession(tx: Tx, actor: Actor, sessionId: string, refusal = NOT_THE_FILLER): Promise<SessionRow> {
+  const [row] = await listSessions(tx, { id: sessionId });
+  if (!row || !mayViewSession(actor, row)) throw new NotFoundError('Sesi tidak ditemukan.');
+  if (!mayFillSession(actor, row)) throw new ForbiddenError(refusal);
+  return row;
+}
+
+export function assertCanFill(actor: Actor, sessionId: string, refusal?: string): Promise<void> {
+  return withTenant(scope(actor), async (tx) => {
+    await fillableSession(tx, actor, sessionId, refusal);
+  });
+}
+
 /** The body of submitSession inside a tenant transaction, so the offline sync can try it and fall back on a lock. */
 export async function submitInTx(tx: Tx, actor: Actor, sessionId: string, input: SubmitSessionRequest): Promise<SessionDetail> {
   const session = await lockSessionRow(tx, sessionId);
-  const [row] = session ? await listSessions(tx, { id: sessionId }) : [];
-  if (!session || !row || !mayViewSession(actor, row)) throw new NotFoundError('Sesi tidak ditemukan.');
-  if (!mayFillSession(actor, row)) throw new ForbiddenError('Sesi ini diisi oleh guru pengampu atau wali kelas.');
-  if (session.lockedAt) throw new SessionLockedError();
+  const row = await fillableSession(tx, actor, sessionId);
+  if (session?.lockedAt) throw new SessionLockedError();
   if (input.topic && row.mode !== 'per_period') throw new ValidationError([{ path: 'topic', message: 'Topik hanya untuk sesi per jam pelajaran.' }]);
 
   const students = await roster(tx, row);

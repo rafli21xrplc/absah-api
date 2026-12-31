@@ -6,7 +6,7 @@ import { sendContract } from '../../../shared/http';
 import { idempotent } from '../../../shared/idempotency';
 import { schoolDate } from '../../../shared/school-date';
 import { resolveContext, type Auth } from '../../platform';
-import { classHabitWeek, habitJournal, putHabits, type HabitMode } from '../application/habits';
+import { assertMayFillHabits, classHabitWeek, habitJournal, type HabitMode, putHabits } from '../application/habits';
 
 const todayOf = (req: Request) => {
   const ctx = getCtx(req);
@@ -24,12 +24,13 @@ const kaihOn: RequestHandler = (req, _res, next) => {
 export function habitsRouter(auth: Auth): Router {
   const router = Router();
   const guard = [resolveContext(auth, { school: 'required' }), kaihOn];
+  const fillWrite = idempotent({ authorizeReplay: (req) => assertMayFillHabits(getActor(req), modeOf(req), HabitParams.parse(req.params).studentId) });
 
   router.get('/habits/:studentId', ...guard, async (req, res) => {
     res.set('Cache-Control', 'no-store');
     sendContract(res, HabitJournal, await habitJournal(getActor(req), modeOf(req), todayOf(req), StudentIdParam.parse(req.params).studentId, HabitRangeQuery.parse(req.query)));
   });
-  router.put('/habits/:studentId/:date', ...guard, idempotent(), async (req, res) => {
+  router.put('/habits/:studentId/:date', ...guard, fillWrite, async (req, res) => {
     const { studentId, date } = HabitParams.parse(req.params);
     sendContract(res, HabitDay, await putHabits(getActor(req), modeOf(req), todayOf(req), studentId, date, PutHabitsRequest.parse(req.body)));
   });

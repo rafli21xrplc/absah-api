@@ -26,6 +26,7 @@ const scope = (actor: Actor) => ({ schoolId: actor.schoolId, userId: actor.userI
 const isParent = anyRole('orang_tua');
 const mayUpload = anyRole('orang_tua', 'guru', 'wali_kelas', 'wakasek', 'kepsek');
 const NOT_FOUND = 'Izin tidak ditemukan.';
+const NO_STUDENT = 'Siswa tidak ditemukan.';
 
 function toLeaveRequest(row: LeaveRow): LeaveRequest {
   const ref = (id: string | null, name: string | null) => (id ? { id, name: name ?? 'Pengguna' } : null);
@@ -55,8 +56,51 @@ async function visibleLeave(tx: Tx, actor: Actor, id: string): Promise<LeaveRow>
   return row;
 }
 
-export async function createLeaveAttachment(actor: Actor, storage: ObjectStorage, input: CreateLeaveAttachmentRequest): Promise<CreateLeaveAttachmentResponse> {
+export function assertMayUpload(actor: Actor): void {
   if (!mayUpload.allows(actor)) throw new ForbiddenError('Lampiran izin diunggah oleh orang tua atau wali kelas.');
+}
+
+/** The student the actor may ask izin for, as staff (approved at once) or as guardian; 404 otherwise. */
+async function requestableStudent(tx: Tx, actor: Actor, enrollmentId: string) {
+  const student = await findStudent(tx, enrollmentId, actor.userId);
+  const byStaff = student ? mayDecideLeave(actor, student) : false;
+  const byParent = student ? isParent.allows(actor) && student.isGuardian : false;
+  if (!student || !(byStaff || byParent)) throw new NotFoundError(NO_STUDENT);
+  return { student, byStaff };
+}
+
+export function assertMayRequestFor(actor: Actor, enrollmentId: string): Promise<void> {
+  return withTenant(scope(actor), async (tx) => {
+    await requestableStudent(tx, actor, enrollmentId);
+  });
+}
+
+async function decidableLeave(tx: Tx, actor: Actor, id: string): Promise<LeaveRow> {
+  const row = await visibleLeave(tx, actor, id);
+  if (!mayDecideLeave(actor, row)) throw new ForbiddenError('Izin diputuskan oleh wali kelas.');
+  return row;
+}
+
+export function assertMayDecide(actor: Actor, id: string): Promise<void> {
+  return withTenant(scope(actor), async (tx) => {
+    await decidableLeave(tx, actor, id);
+  });
+}
+
+async function cancellableLeave(tx: Tx, actor: Actor, id: string): Promise<LeaveRow> {
+  const row = await visibleLeave(tx, actor, id);
+  if (row.requestedBy !== actor.userId && !mayDecideLeave(actor, row)) throw new ForbiddenError('Izin dibatalkan oleh pengaju atau wali kelas.');
+  return row;
+}
+
+export function assertMayCancel(actor: Actor, id: string): Promise<void> {
+  return withTenant(scope(actor), async (tx) => {
+    await cancellableLeave(tx, actor, id);
+  });
+}
+
+export async function createLeaveAttachment(actor: Actor, storage: ObjectStorage, input: CreateLeaveAttachmentRequest): Promise<CreateLeaveAttachmentResponse> {
+  assertMayUpload(actor);
   const attachmentId = uuidv7();
   const upload = await storage.presignUpload({ key: storageKey(actor.schoolId, 'leave', attachmentId), contentType: input.contentType, contentLength: input.fileSize });
   return { attachmentId, upload: { ...upload, expiresAt: upload.expiresAt.toISOString() } };
@@ -78,10 +122,8 @@ export async function createLeave(actor: Actor, auditCtx: AuditContext, storage:
 
   return withTenant(scope(actor), async (tx) => {
     await lockStudentLeave(tx, input.enrollmentId);
-    const student = await findStudent(tx, input.enrollmentId, actor.userId);
-    const byStaff = student ? mayDecideLeave(actor, student) : false;
-    const byParent = student ? isParent.allows(actor) && student.isGuardian : false;
-    if (!student || student.status !== 'active' || !(byStaff || byParent)) throw new NotFoundError('Siswa tidak ditemukan.');
+    const { student, byStaff } = await requestableStudent(tx, actor, input.enrollmentId);
+    if (student.status !== 'active') throw new NotFoundError(NO_STUDENT);
     if (await hasOverlap(tx, input.enrollmentId, input)) throw new ConflictError('Sudah ada izin untuk siswa ini pada tanggal tersebut.', { reason: 'overlap' });
 
     const status = byStaff ? 'approved' : 'pending';
@@ -124,9 +166,8 @@ export function getLeave(actor: Actor, id: string): Promise<LeaveRequest> {
 export async function decideLeave(actor: Actor, auditCtx: AuditContext, id: string, input: DecideLeaveRequest): Promise<LeaveRequest> {
   return withTenant(scope(actor), async (tx) => {
     const locked = await lockLeave(tx, id);
-    const row = locked ? await visibleLeave(tx, actor, id) : null;
-    if (!locked || !row) throw new NotFoundError(NOT_FOUND);
-    if (!mayDecideLeave(actor, row)) throw new ForbiddenError('Izin diputuskan oleh wali kelas.');
+    if (!locked) throw new NotFoundError(NOT_FOUND);
+    await decidableLeave(tx, actor, id);
     if (locked.status !== 'pending') throw new ConflictError('Izin ini sudah diputuskan.');
 
     const status = input.approve ? 'approved' : 'rejected';
@@ -141,9 +182,8 @@ export async function decideLeave(actor: Actor, auditCtx: AuditContext, id: stri
 export async function cancelLeave(actor: Actor, auditCtx: AuditContext, id: string): Promise<LeaveRequest> {
   return withTenant(scope(actor), async (tx) => {
     const locked = await lockLeave(tx, id);
-    const row = locked ? await visibleLeave(tx, actor, id) : null;
-    if (!locked || !row) throw new NotFoundError(NOT_FOUND);
-    if (locked.requestedBy !== actor.userId && !mayDecideLeave(actor, row)) throw new ForbiddenError('Izin dibatalkan oleh pengaju atau wali kelas.');
+    if (!locked) throw new NotFoundError(NOT_FOUND);
+    await cancellableLeave(tx, actor, id);
     if (locked.status !== 'pending' && locked.status !== 'approved') throw new ConflictError('Izin ini tidak bisa dibatalkan lagi.');
 
     await updateLeave(tx, id, { status: 'cancelled', cancelledBy: actor.userId, cancelledAt: new Date() });

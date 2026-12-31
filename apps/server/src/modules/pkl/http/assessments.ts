@@ -4,21 +4,23 @@ import { auditContext } from '../../../shared/audit';
 import { requireCap } from '../../../shared/capability';
 import { getActor } from '../../../shared/context';
 import { sendContract } from '../../../shared/http';
-import { idempotent } from '../../../shared/idempotency';
+import { idempotent, replayAllowedBy } from '../../../shared/idempotency';
 import { resolveContext, type Auth } from '../../platform';
 import { listAspects, saveAspects } from '../application/assessment-aspects';
-import { exportAssessments, getAssessment, giveAssessment, listAssessments } from '../application/assessments';
+import { assertMayAssess, exportAssessments, getAssessment, giveAssessment, listAssessments } from '../application/assessments';
 import { todayOf } from './clock';
+import { canManagePkl } from '../domain/policies';
 
 /** DUDI assessment (PKL-04), behind pkl.enabled. */
 export function pklAssessmentsRouter(auth: Auth): Router {
   const router = Router();
   const pkl = [resolveContext(auth, { school: 'required' }), requireCap('pkl.enabled')];
+  const assessWrite = idempotent({ authorizeReplay: (req) => assertMayAssess(getActor(req), PklPlacementIdParam.parse(req.params).placementId, todayOf(req)) });
 
   router.get('/pkl/assessment-aspects', ...pkl, async (req, res) => {
     sendContract(res, PklAssessmentAspectList, await listAspects(getActor(req)));
   });
-  router.put('/pkl/assessment-aspects', ...pkl, idempotent(), async (req, res) => {
+  router.put('/pkl/assessment-aspects', ...pkl, idempotent({ authorizeReplay: replayAllowedBy(canManagePkl) }), async (req, res) => {
     const actor = getActor(req);
     sendContract(res, PklAssessmentAspectList, await saveAspects(actor, auditContext(req, actor), SavePklAspectsRequest.parse(req.body)));
   });
@@ -34,7 +36,7 @@ export function pklAssessmentsRouter(auth: Auth): Router {
     const { placementId } = PklPlacementIdParam.parse(req.params);
     sendContract(res, PklAssessmentForm, await getAssessment(getActor(req), placementId, todayOf(req)));
   });
-  router.put('/pkl/placements/:placementId/assessment', ...pkl, idempotent(), async (req, res) => {
+  router.put('/pkl/placements/:placementId/assessment', ...pkl, assessWrite, async (req, res) => {
     const actor = getActor(req);
     const { placementId } = PklPlacementIdParam.parse(req.params);
     sendContract(res, PklAssessmentForm, await giveAssessment(actor, auditContext(req, actor), placementId, todayOf(req), SavePklAssessmentRequest.parse(req.body)));

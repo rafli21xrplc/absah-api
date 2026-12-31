@@ -4,17 +4,18 @@ import { auditContext } from '../../../shared/audit';
 import { getActor } from '../../../shared/context';
 import { NotFoundError, UnauthenticatedError } from '../../../shared/errors';
 import { sendContract } from '../../../shared/http';
-import { idempotent } from '../../../shared/idempotency';
+import { idempotent, replayAllowedBy } from '../../../shared/idempotency';
 import type { PaymentProvider } from '../../../shared/payments';
 import { resolveContext, type Auth } from '../../platform';
 import { paymentsFor, recordPaymentEvents, requestPayment } from '../application/payments';
+import { canPayBilling } from '../domain/policies';
 
 /** Paying an invoice (BIL): the admin opens a VA or QRIS; the worker talks to the gateway. */
 export function paymentsRouter(auth: Auth, provider: PaymentProvider | null): Router {
   const router = Router();
   const school = resolveContext(auth, { school: 'required' });
 
-  router.post('/billing/invoices/:invoiceId/payments', school, idempotent(), async (req, res) => {
+  router.post('/billing/invoices/:invoiceId/payments', school, idempotent({ authorizeReplay: replayAllowedBy(canPayBilling) }), async (req, res) => {
     const actor = getActor(req);
     const { invoiceId } = InvoiceIdParam.parse(req.params);
     sendContract(res, Payment, await requestPayment(actor, auditContext(req, actor), provider, invoiceId, CreatePaymentRequest.parse(req.body)), 202);

@@ -10,9 +10,10 @@ import { Router } from 'express';
 import { requireCap } from '../../../shared/capability';
 import { getActor } from '../../../shared/context';
 import { sendContract } from '../../../shared/http';
-import { idempotent } from '../../../shared/idempotency';
+import { idempotent, replayAllowedBy } from '../../../shared/idempotency';
 import { resolveContext, type Auth } from '../../platform';
 import { createLearningGroup, getLearningGroup, getLearningGroups, setLearningGroupMembers } from '../application/learning-groups';
+import { canManageSchedule } from '../domain/policies';
 
 /** Learning groups exist only where attendance.learningGroups is on (SMA, SMK by preset). */
 export function learningGroupsRouter(auth: Auth): Router {
@@ -26,10 +27,10 @@ export function learningGroupsRouter(auth: Auth): Router {
     const { groupId } = GroupIdParam.parse(req.params);
     sendContract(res, LearningGroupDetail, await getLearningGroup(getActor(req), groupId));
   });
-  router.post('/learning-groups', ...guard, idempotent(), async (req, res) => {
+  router.post('/learning-groups', ...guard, idempotent({ authorizeReplay: replayAllowedBy(canManageSchedule) }), async (req, res) => {
     sendContract(res, LearningGroup, await createLearningGroup(getActor(req), CreateLearningGroupRequest.parse(req.body)));
   });
-  router.put('/learning-groups/:groupId/members', ...guard, idempotent(), async (req, res) => {
+  router.put('/learning-groups/:groupId/members', ...guard, idempotent({ authorizeReplay: replayAllowedBy(canManageSchedule) }), async (req, res) => {
     const { groupId } = GroupIdParam.parse(req.params);
     const { enrollmentIds } = ReplaceGroupMembersRequest.parse(req.body);
     sendContract(res, LearningGroupDetail, await setLearningGroupMembers(getActor(req), groupId, enrollmentIds));

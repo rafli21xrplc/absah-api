@@ -65,6 +65,26 @@ async function relationOrNotFound(tx: Tx, actor: Actor, studentId: string, alsoP
   return rel;
 }
 
+export function assertMayNamePickup(actor: Actor, studentId: string): Promise<void> {
+  return withTenant(scope(actor), async (tx) => {
+    await relationOrNotFound(tx, actor, studentId);
+  });
+}
+
+/** The entry, when the actor may take this action on it: parents only deactivate. 404 otherwise. */
+async function actionableGuardian(tx: Tx, actor: Actor, id: string, action: keyof typeof TARGET) {
+  const locked = await lockGuardian(tx, id);
+  const rel = locked ? await relationTo(tx, locked.studentId, actor.userId) : undefined;
+  if (!locked || !rel || !(decides(actor, rel) || (action === 'deactivate' && rel.guardian))) throw new NotFoundError(NO_ENTRY);
+  return locked;
+}
+
+export function assertMayActOnPickup(actor: Actor, id: string, action: keyof typeof TARGET): Promise<void> {
+  return withTenant(scope(actor), async (tx) => {
+    await actionableGuardian(tx, actor, id, action);
+  });
+}
+
 /** A presigned PUT for the photo; the key is built from the caller's school. */
 export function createPickupPhoto(actor: Actor, storage: ObjectStorage, input: CreatePickupPhotoRequest): Promise<CreatePickupPhotoResponse> {
   return withTenant(scope(actor), async (tx) => {
@@ -120,11 +140,8 @@ const TARGET = { approve: 'approved', reject: 'rejected', deactivate: 'inactive'
  */
 export function decidePickupGuardian(actor: Actor, auditCtx: AuditContext, id: string, action: keyof typeof TARGET, now = new Date()): Promise<PickupGuardian> {
   return withTenant(scope(actor), async (tx) => {
-    const locked = await lockGuardian(tx, id);
-    const rel = locked ? await relationTo(tx, locked.studentId, actor.userId) : undefined;
-    if (!locked || !rel || !(rel.guardian || decides(actor, rel))) throw new NotFoundError(NO_ENTRY);
+    const locked = await actionableGuardian(tx, actor, id, action);
     const target = TARGET[action];
-    if (action !== 'deactivate' && !decides(actor, rel)) throw new NotFoundError(NO_ENTRY);
     if (locked.status !== target) {
       const allowed = action === 'deactivate' ? locked.status === 'pending' || locked.status === 'approved' : locked.status === 'pending';
       if (!allowed) throw new ConflictError('Status penjemput ini sudah berubah. Muat ulang.', { reason: 'status', status: locked.status });

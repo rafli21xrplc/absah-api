@@ -26,6 +26,19 @@ function guardianPlan(current: Guardian, input: GuardianInput) {
 /** Admin and operator for every student; the wali kelas for their own rombel. Others see nothing. */
 const mayManage = (actor: Actor, student: Student) => canManageStudentData.allows(actor) || (student.homeroomTeacherId !== null && student.homeroomTeacherId === actor.userId);
 
+/** The student whose contacts the actor may manage; 404 otherwise. */
+async function manageableStudent(tx: Tx, actor: Actor, studentId: string): Promise<Student> {
+  const student = await studentForContacts(tx, studentId, false);
+  if (!student || !mayManage(actor, student)) throw new NotFoundError(NOT_FOUND);
+  return student;
+}
+
+export function assertMayManageContacts(actor: Actor, studentId: string): Promise<void> {
+  return withTenant(scope(actor), async (tx) => {
+    await manageableStudent(tx, actor, studentId);
+  });
+}
+
 async function view(tx: Tx, auth: Auth, student: Student): Promise<StudentContacts> {
   const [guardians, phone, active] = await Promise.all([
     guardiansOfStudent(tx, student.id),
@@ -43,9 +56,7 @@ async function view(tx: Tx, auth: Auth, student: Student): Promise<StudentContac
 
 export function getStudentContacts(auth: Auth, actor: Actor, studentId: string): Promise<StudentContacts> {
   return withTenant(scope(actor), async (tx) => {
-    const student = await studentForContacts(tx, studentId, false);
-    if (!student || !mayManage(actor, student)) throw new NotFoundError(NOT_FOUND);
-    return view(tx, auth, student);
+    return view(tx, auth, await manageableStudent(tx, actor, studentId));
   });
 }
 
@@ -58,8 +69,7 @@ export function getStudentContacts(auth: Auth, actor: Actor, studentId: string):
 export async function updateStudentContacts(auth: Auth, actor: Actor, auditCtx: AuditContext, studentId: string, input: UpdateStudentContactsRequest): Promise<StudentContacts> {
   // Check access first, without creating any login for a student the caller may not manage.
   const before = await withTenant(scope(actor), async (tx) => {
-    const student = await studentForContacts(tx, studentId, false);
-    if (!student || !mayManage(actor, student)) throw new NotFoundError(NOT_FOUND);
+    const student = await manageableStudent(tx, actor, studentId);
     const guardians = await guardiansOfStudent(tx, studentId);
     const errors: { path: string; message: string }[] = [];
     const plans = (input.guardians ?? []).flatMap((g) => {

@@ -58,6 +58,14 @@ export function getAssessment(actor: Actor, placementId: string, today: string):
   return withTenant(scope(actor), async (tx) => (await form(tx, actor, placementId, today)).form);
 }
 
+/** The industry supervisor of this placement; 404 for other supervisors' students. */
+export function assertMayAssess(actor: Actor, placementId: string, today: string): Promise<void> {
+  authorize(actor, canSuperviseAtDudi);
+  return withTenant(scope(actor), async (tx) => {
+    await form(tx, actor, placementId, today);
+  });
+}
+
 const MESSAGES: Record<ScoreProblem['kind'], string> = {
   missing: 'Ada aspek yang belum dinilai.',
   unknown: 'Ada aspek yang tidak ada di formulir. Muat ulang formulir.',

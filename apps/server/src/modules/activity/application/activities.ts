@@ -26,6 +26,7 @@ import {
   updateActivity,
   type ActivityRow,
 } from '../infrastructure/activity-repo';
+import { authorize } from '../../../shared/authorize';
 
 const scope = (actor: Actor) => ({ schoolId: actor.schoolId, userId: actor.userId });
 const NAME_TAKEN = 'Nama kegiatan sudah dipakai tahun ajaran ini.';
@@ -52,6 +53,10 @@ async function checkCoaches(tx: Tx, ids: string[]): Promise<void> {
   if (ids.some((id) => !staff.has(id))) throw new ValidationError([{ path: 'coachIds', message: 'Pembina harus staf aktif sekolah ini.' }]);
 }
 
+export const assertMayCreateActivity = (actor: Actor) => authorize(actor, canManageActivities, 'Kegiatan dibuat oleh admin atau wakasek.');
+
+export const assertMayChangeActivity = (actor: Actor) => authorize(actor, canManageActivities, 'Kegiatan diubah oleh admin atau wakasek.');
+
 /** Managers see every activity of the active year; anyone else the ones they coach. */
 export function listForActor(actor: Actor): Promise<ActivityList> {
   return withTenant(scope(actor), async (tx) => {
@@ -76,7 +81,7 @@ export function getActivity(actor: Actor, activityId: string): Promise<Activity>
 }
 
 export function createActivity(actor: Actor, auditCtx: AuditContext, input: CreateActivityRequest): Promise<Activity> {
-  if (!canManageActivities.allows(actor)) throw new ForbiddenError('Kegiatan dibuat oleh admin atau wakasek.');
+  assertMayCreateActivity(actor);
   return withTenant(scope(actor), async (tx) => {
     const yearId = await requireYear(tx);
     await checkCoaches(tx, input.coachIds);
@@ -105,7 +110,7 @@ export function createActivity(actor: Actor, auditCtx: AuditContext, input: Crea
 }
 
 export function patchActivity(actor: Actor, auditCtx: AuditContext, activityId: string, input: UpdateActivityRequest): Promise<Activity> {
-  if (!canManageActivities.allows(actor)) throw new ForbiddenError('Kegiatan diubah oleh admin atau wakasek.');
+  assertMayChangeActivity(actor);
   return withTenant(scope(actor), async (tx) => {
     const yearId = await requireYear(tx);
     const before = await one(tx, yearId, activityId);
@@ -135,11 +140,23 @@ export function getMembers(actor: Actor, activityId: string): Promise<ActivityMe
   });
 }
 
+/** The activity, when the actor may set its members: a manager or one of its coaches. */
+async function memberManaged(tx: Tx, actor: Actor, activityId: string) {
+  const found = await visible(tx, actor, activityId);
+  if (!found.coach && !canManageActivities.allows(actor)) throw new ForbiddenError('Peserta diatur oleh pembina kegiatan.');
+  return found;
+}
+
+export function assertMaySetMembers(actor: Actor, activityId: string): Promise<void> {
+  return withTenant(scope(actor), async (tx) => {
+    await memberManaged(tx, actor, activityId);
+  });
+}
+
 /** Managers or the activity's coaches replace the member list; members must be active this year. */
 export function setMembers(actor: Actor, auditCtx: AuditContext, activityId: string, input: SetActivityMembersRequest): Promise<ActivityMemberList> {
   return withTenant(scope(actor), async (tx) => {
-    const { yearId, coach } = await visible(tx, actor, activityId);
-    if (!coach && !canManageActivities.allows(actor)) throw new ForbiddenError('Peserta diatur oleh pembina kegiatan.');
+    const { yearId } = await memberManaged(tx, actor, activityId);
     const ids = [...new Set(input.enrollmentIds)];
     const active = await activeEnrollmentIds(tx, yearId, ids);
     if (active.size !== ids.length) throw new ValidationError([{ path: 'enrollmentIds', message: 'Ada siswa yang tidak aktif di tahun ajaran ini.' }]);

@@ -11,6 +11,7 @@ import { markSessionsReminded, setPklStatus } from '../../attendance';
 import { missingCheckinDue } from '../domain/checkin-rules';
 import { canManagePkl } from '../domain/policies';
 import { lockDayCheckin, markDecided, missingCheckins, pklDay, reviewQueue } from '../infrastructure/review-repo';
+import { type Tx } from '@absah/db';
 
 const scope = (actor: Actor) => ({ schoolId: actor.schoolId, userId: actor.userId });
 const notFound = () => new NotFoundError('Hari PKL tidak ditemukan.');
@@ -46,6 +47,19 @@ export function listReviews(actor: Actor, today: string): Promise<PklReviewList>
   });
 }
 
+/** The PKL day, for the placement's guru pembimbing or a PKL manager; 404 otherwise. */
+async function decidableDay(tx: Tx, actor: Actor, sessionId: string) {
+  const day = await pklDay(tx, sessionId);
+  if (!day || (day.schoolMentorId !== actor.userId && !canManagePkl.allows(actor))) throw notFound();
+  return day;
+}
+
+export function assertMayDecideDay(actor: Actor, sessionId: string): Promise<void> {
+  return withTenant(scope(actor), async (tx) => {
+    await decidableDay(tx, actor, sessionId);
+  });
+}
+
 /**
  * POST /pkl/days/{sessionId}/decide: the guru pembimbing of the placement (or a manager) sets the
  * day's status. Allowed for a check-in in review or disputed, one decided before (replaced), or a day
@@ -53,8 +67,7 @@ export function listReviews(actor: Actor, today: string): Promise<PklReviewList>
  */
 export function decideDay(actor: Actor, auditCtx: AuditContext, today: string, sessionId: string, input: DecidePklDayRequest, now = new Date()): Promise<PklDayDecision> {
   return withTenant(scope(actor), async (tx) => {
-    const day = await pklDay(tx, sessionId);
-    if (!day || (day.schoolMentorId !== actor.userId && !canManagePkl.allows(actor))) throw notFound();
+    const day = await decidableDay(tx, actor, sessionId);
     if (day.date > today) throw new ValidationError([{ path: 'sessionId', message: 'Hari PKL ini belum tiba.' }]);
     const checkin = await lockDayCheckin(tx, day.placementId, day.date);
     if (checkin?.confirmStatus === 'pending') throw new ConflictError('Check-in ini masih menunggu pembimbing industri.', { reason: 'pending_industry' });

@@ -1,13 +1,11 @@
 import type { SyncSessionRequest, SyncSessionResult } from '@absah/contracts';
 import { withTenant } from '../../../shared/db';
-import { ForbiddenError, NotFoundError } from '../../../shared/errors';
 import type { Actor } from '../../../shared/policy';
-import { mayFillSession, mayViewSession } from '../domain/policies';
 import { teacherCanSet } from '../domain/status-rules';
-import { listSessions, lockSessionRow, recordsOf, roster } from '../infrastructure/attendance-repo';
+import { lockSessionRow, recordsOf, roster } from '../infrastructure/attendance-repo';
 import { insertCorrections, listCorrections } from '../infrastructure/correction-repo';
 import { toCorrection } from './corrections';
-import { exceptionMap, submitInTx } from './sessions';
+import { exceptionMap, fillableSession, submitInTx } from './sessions';
 
 const scope = (actor: Actor) => ({ schoolId: actor.schoolId, userId: actor.userId });
 
@@ -32,9 +30,7 @@ export async function syncSession(actor: Actor, timezone: string, sessionId: str
       const submit = { exceptions: input.exceptions, ...(input.topic === undefined ? {} : { topic: input.topic }) };
       return { outcome: 'submitted', session: await submitInTx(tx, actor, sessionId, submit), corrections: [], skipped: 0 };
     }
-    const [row] = session ? await listSessions(tx, { id: sessionId }) : [];
-    if (!session || !row || !mayViewSession(actor, row)) throw new NotFoundError('Sesi tidak ditemukan.');
-    if (!mayFillSession(actor, row)) throw new ForbiddenError('Sesi ini diisi oleh guru pengampu atau wali kelas.');
+    const row = await fillableSession(tx, actor, sessionId);
 
     const students = await roster(tx, row);
     const exceptions = exceptionMap(students, input);

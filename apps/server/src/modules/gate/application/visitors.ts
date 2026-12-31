@@ -24,6 +24,7 @@ import {
   type VisitorRow,
 } from '../infrastructure/visitor-repo';
 import type { KioskCaller } from './kiosks';
+import { authorize } from '../../../shared/authorize';
 
 const scope = (actor: Actor) => ({ schoolId: actor.schoolId, userId: actor.userId });
 
@@ -40,6 +41,8 @@ function view(r: VisitorRow): Visitor {
     hasPhoto: r.hasPhoto,
   };
 }
+
+export const assertMayManageVisitors = (actor: Actor) => authorize(actor, canManageVisitors, 'Tamu dikeluarkan oleh guru piket.');
 
 export function visitorHosts(kiosk: KioskCaller): Promise<VisitorHostList> {
   return withTenant({ schoolId: kiosk.schoolId, userId: null }, async (tx) => ({ items: await hostCandidates(tx) }));
@@ -98,7 +101,7 @@ export function listVisitors(actor: Actor, timezone: string, query: VisitorsQuer
 
 /** Piket signs a guest out. Signing out again changes nothing (a retry after a lost response). */
 export function leaveVisitor(actor: Actor, auditCtx: AuditContext, visitorId: string): Promise<Visitor> {
-  if (!canManageVisitors.allows(actor)) throw new ForbiddenError('Tamu dikeluarkan oleh guru piket.');
+  assertMayManageVisitors(actor);
   return withTenant(scope(actor), async (tx) => {
     const locked = await lockVisitor(tx, visitorId);
     if (!locked) throw new NotFoundError('Tamu tidak ditemukan.');

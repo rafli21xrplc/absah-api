@@ -8,10 +8,10 @@ import type { ObjectStorage } from '../../../shared/storage';
 import { idempotent } from '../../../shared/idempotency';
 import { schoolDate } from '../../../shared/school-date';
 import { resolveContext, type Auth } from '../../platform';
-import { arrivalBoard, gateToday, recordManualArrival } from '../application/arrivals';
-import { bindCardDevice, getDeviceKeys, getMyCards } from '../application/cards';
-import { createPairing, getKiosks, revoke } from '../application/kiosks';
-import { leaveVisitor, listVisitors, visitorPhotoLink } from '../application/visitors';
+import { arrivalBoard, assertMayRecordArrivals, gateToday, recordManualArrival } from '../application/arrivals';
+import { assertCardHolder, bindCardDevice, getDeviceKeys, getMyCards } from '../application/cards';
+import { assertKioskManager, createPairing, getKiosks, revoke } from '../application/kiosks';
+import { assertMayManageVisitors, leaveVisitor, listVisitors, visitorPhotoLink } from '../application/visitors';
 
 function schoolClock(req: Request) {
   const ctx = getCtx(req);
@@ -23,15 +23,23 @@ function schoolClock(req: Request) {
 export function gateRouter(auth: Auth, storage: ObjectStorage): Router {
   const router = Router();
   const gate = [resolveContext(auth, { school: 'required' }), requireCap('gate.enabled')];
+  const kioskWrite = idempotent({ authorizeReplay: (req) => assertKioskManager(getActor(req)) });
+  const arrivalWrite = idempotent({ authorizeReplay: (req) => assertMayRecordArrivals(getActor(req)) });
+  const visitorWrite = idempotent({ authorizeReplay: (req) => assertMayManageVisitors(getActor(req)) });
 
-  router.post('/gate/kiosks/pairings', ...gate, idempotent(), async (req, res) => {
+  const pairingWrite = idempotent({ authorizeReplay: (req) => assertKioskManager(getActor(req)), answer: 'once' });
+  const bindWrite = idempotent({
+    authorizeReplay: (req) => assertCardHolder(getActor(req), schoolClock(req).holder, BindCardDeviceRequest.parse(req.body).studentId),
+  });
+
+  router.post('/gate/kiosks/pairings', ...gate, pairingWrite, async (req, res) => {
     const actor = getActor(req);
     sendContract(res, KioskPairing, await createPairing(actor, auditContext(req, actor)));
   });
   router.get('/gate/kiosks', ...gate, async (req, res) => {
     sendContract(res, KioskDeviceList, await getKiosks(getActor(req)));
   });
-  router.post('/gate/kiosks/:kioskId/revoke', ...gate, idempotent(), async (req, res) => {
+  router.post('/gate/kiosks/:kioskId/revoke', ...gate, kioskWrite, async (req, res) => {
     const actor = getActor(req);
     sendContract(res, KioskDevice, await revoke(actor, auditContext(req, actor), KioskIdParam.parse(req.params).kioskId));
   });
@@ -39,7 +47,7 @@ export function gateRouter(auth: Auth, storage: ObjectStorage): Router {
   router.get('/cards/mine', ...gate, async (req, res) => {
     sendContract(res, MyCards, await getMyCards(getActor(req), schoolClock(req).holder));
   });
-  router.post('/cards/devices', ...gate, idempotent(), async (req, res) => {
+  router.post('/cards/devices', ...gate, bindWrite, async (req, res) => {
     const actor = getActor(req);
     const { timezone, today, holder } = schoolClock(req);
     sendContract(res, CardDeviceKeys, await bindCardDevice(actor, auditContext(req, actor), holder, timezone, today, BindCardDeviceRequest.parse(req.body)));
@@ -49,7 +57,7 @@ export function gateRouter(auth: Auth, storage: ObjectStorage): Router {
     sendContract(res, CardDeviceKeys, await getDeviceKeys(getActor(req), timezone, today, DeviceIdParam.parse(req.params).deviceId));
   });
 
-  router.post('/gate/arrivals', ...gate, idempotent(), async (req, res) => {
+  router.post('/gate/arrivals', ...gate, arrivalWrite, async (req, res) => {
     const actor = getActor(req);
     sendContract(res, Arrival, await recordManualArrival(actor, auditContext(req, actor), schoolClock(req).timezone, ManualArrivalRequest.parse(req.body)));
   });
@@ -68,7 +76,7 @@ export function gateRouter(auth: Auth, storage: ObjectStorage): Router {
     const actor = getActor(req);
     sendContract(res, VisitorPhotoLink, await visitorPhotoLink(actor, auditContext(req, actor), storage, VisitorIdParam.parse(req.params).visitorId));
   });
-  router.patch('/visitors/:visitorId/leave', ...visitors, idempotent(), async (req, res) => {
+  router.patch('/visitors/:visitorId/leave', ...visitors, visitorWrite, async (req, res) => {
     const actor = getActor(req);
     sendContract(res, Visitor, await leaveVisitor(actor, auditContext(req, actor), VisitorIdParam.parse(req.params).visitorId));
   });

@@ -87,6 +87,11 @@ Other modules import ONLY from <module>/index.ts. Cross-module side effects go t
    key with another body, 409 while the first is running; a 5xx frees the key. If the process dies
    between commit and storing the response, a retry can run again after 60 s: keep use cases
    naturally idempotent too (state checks, unique constraints).
+   A replay skips the use case, so idempotent() requires authorizeReplay (ADR 0006): export the rule
+   from the use case and use it in both places (rights only, never state; same 403/404 and message as
+   a new request). replayAllowedBy(policy) when the rule is a role; replayToCaller only when the
+   answer is about the caller alone or the right was checked before idempotent() (the list is locked
+   by test/replay-exceptions.test.ts). Secrets shown once also pass answer: 'once'.
 3. Never call WhatsApp, payment or email from a request handler. Write an outbox event in the same
    transaction; the worker performs the side effect.
 4. Never branch on school level (no if level === 'sd'). Read capabilities from req.ctx.caps and
@@ -276,7 +281,7 @@ Other modules import ONLY from <module>/index.ts. Cross-module side effects go t
   a device token "<schoolId>.<kioskId>.<secret>" (hash stored) and sends `Authorization: Kiosk
   <token>`. The kiosk app is a static export on its own origin: /api/v1/kiosk/* allows CORS for
   KIOSK_ORIGINS only (no cookies, kioskCors). kioskContext() authenticates and requires gate.enabled; kiosk Idempotency-Keys are
-  scoped to the device (kioskIdempotencyScope; idempotent(scopeOf) takes any scope). Heartbeat
+  scoped to the device (kioskIdempotencyScope; idempotent({ scopeOf }) takes any scope). Heartbeat
   every minute (queue size, version); online = heartbeat < 150 s. Revoke = 401 at once.
 - Cards (application/cards.ts): holder from card.holder (student: students.user_id; parent:
   guardians.user_id). POST /cards/devices binds the caller's phone (previous phone revoked) and

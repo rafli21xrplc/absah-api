@@ -147,12 +147,21 @@ export function listPickups(actor: Actor, timezone: string, query: PickupEventsQ
   }));
 }
 
+/** The request, for the student's wali kelas or the admin; 404 otherwise. */
+async function decidablePickup(tx: Tx, actor: Actor, id: string): Promise<void> {
+  const row = await findEvent(tx, id);
+  const rel = row ? await relationTo(tx, row.studentId, actor.userId) : undefined;
+  if (!row || !rel || !(rel.homeroom || canDecidePickupGuardians.allows(actor))) throw new NotFoundError(NOT_FOUND);
+}
+
+export function assertMayDecidePickup(actor: Actor, id: string): Promise<void> {
+  return withTenant(scope(actor), (tx) => decidablePickup(tx, actor, id));
+}
+
 /** The wali kelas of the student or the admin allows or denies a held request. */
 export function staffDecidePickup(actor: Actor, auditCtx: AuditContext, timezone: string, id: string, decision: PickupDecision): Promise<PickupEvent> {
   return withTenant(scope(actor), async (tx) => {
-    const row = await findEvent(tx, id);
-    const rel = row ? await relationTo(tx, row.studentId, actor.userId) : undefined;
-    if (!row || !rel || !(rel.homeroom || canDecidePickupGuardians.allows(actor))) throw new NotFoundError(NOT_FOUND);
+    await decidablePickup(tx, actor, id);
     await decideHeldPickup(tx, auditCtx, { id, decision, via: 'staff', userId: actor.userId, today: schoolDate(timezone) });
     const after = await findEvent(tx, id);
     if (!after) throw new NotFoundError(NOT_FOUND);

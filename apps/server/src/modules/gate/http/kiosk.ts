@@ -3,8 +3,8 @@ import { Router, type RequestHandler } from 'express';
 import { CapabilityDisabledError } from '../../../shared/errors';
 import { sendContract } from '../../../shared/http';
 import type { ObjectStorage } from '../../../shared/storage';
-import { idempotent } from '../../../shared/idempotency';
-import { heartbeat, pairingSchool, pairKiosk } from '../application/kiosks';
+import { idempotent, replayToCaller } from '../../../shared/idempotency';
+import { assertPairingReplayable, heartbeat, pairingSchool, pairKiosk } from '../application/kiosks';
 import { kioskDay, recordScans } from '../application/scans';
 import { recordCheckouts } from '../application/checkouts';
 import { createKioskPickupPhoto, kioskUnlistedPickup, requestUnlistedPickup } from '../application/unlisted-pickups';
@@ -26,6 +26,8 @@ function kioskCap(name: 'gate.visitors' | 'gate.pickup'): RequestHandler {
 /** Calls made by kiosk devices (no user session). */
 export function kioskRouter(storage: ObjectStorage): Router {
   const router = Router();
+  // The device token and its revocation were checked by kioskContext(); a kiosk's right hangs on nothing else.
+  const kioskWrite = idempotent({ scopeOf: kioskIdempotencyScope, authorizeReplay: replayToCaller });
 
   // The kiosk is not paired yet: Idempotency-Keys are scoped to the school named in the code.
   const pairingScope: RequestHandler = async (req, res, next) => {
@@ -36,12 +38,15 @@ export function kioskRouter(storage: ObjectStorage): Router {
       next(err);
     }
   };
-  const pairIdempotent = idempotent((req) => ({ schoolId: String(req.res?.locals.pairingSchoolId), userId: null }));
+  const pairIdempotent = idempotent({
+    scopeOf: (req) => ({ schoolId: String(req.res?.locals.pairingSchoolId), userId: null }),
+    authorizeReplay: (req) => assertPairingReplayable(PairKioskRequest.parse(req.body).pairingCode),
+  });
   router.post('/kiosk/pair', pairingScope, pairIdempotent, async (req, res) => {
     sendContract(res, PairKioskResponse, await pairKiosk(PairKioskRequest.parse(req.body)));
   });
 
-  router.post('/kiosk/heartbeat', kioskContext(), idempotent(kioskIdempotencyScope), async (req, res) => {
+  router.post('/kiosk/heartbeat', kioskContext(), kioskWrite, async (req, res) => {
     sendContract(res, KioskHeartbeatResponse, await heartbeat(getKiosk(req), KioskHeartbeatRequest.parse(req.body)));
   });
 
@@ -49,7 +54,7 @@ export function kioskRouter(storage: ObjectStorage): Router {
     sendContract(res, KioskDay, await kioskDay(getKiosk(req), storage));
   });
 
-  router.post('/kiosk/scans', kioskContext(), idempotent(kioskIdempotencyScope), async (req, res) => {
+  router.post('/kiosk/scans', kioskContext(), kioskWrite, async (req, res) => {
     sendContract(res, KioskScanResults, await recordScans(getKiosk(req), KioskScanBatch.parse(req.body)));
   });
 
@@ -58,22 +63,22 @@ export function kioskRouter(storage: ObjectStorage): Router {
   router.get('/kiosk/visitor-hosts', kioskContext(), visitors, async (req, res) => {
     sendContract(res, VisitorHostList, await visitorHosts(getKiosk(req)));
   });
-  router.post('/kiosk/visitor-photos', kioskContext(), visitors, idempotent(kioskIdempotencyScope), async (req, res) => {
+  router.post('/kiosk/visitor-photos', kioskContext(), visitors, kioskWrite, async (req, res) => {
     sendContract(res, CreateVisitorPhotoResponse, await createVisitorPhoto(getKiosk(req), storage, CreateVisitorPhotoRequest.parse(req.body)));
   });
-  router.post('/kiosk/visitors', kioskContext(), visitors, idempotent(kioskIdempotencyScope), async (req, res) => {
+  router.post('/kiosk/visitors', kioskContext(), visitors, kioskWrite, async (req, res) => {
     sendContract(res, Visitor, await registerVisitor(getKiosk(req), storage, CreateVisitorRequest.parse(req.body)));
   });
 
   /** Check-out with a penjemput (GRB-10): needs gate.pickup on top of gate.enabled. */
   const pickup = kioskCap('gate.pickup');
-  router.post('/kiosk/checkouts', kioskContext(), pickup, idempotent(kioskIdempotencyScope), async (req, res) => {
+  router.post('/kiosk/checkouts', kioskContext(), pickup, kioskWrite, async (req, res) => {
     sendContract(res, KioskCheckoutResults, await recordCheckouts(getKiosk(req), KioskCheckoutBatch.parse(req.body)));
   });
-  router.post('/kiosk/pickup-photos', kioskContext(), pickup, idempotent(kioskIdempotencyScope), async (req, res) => {
+  router.post('/kiosk/pickup-photos', kioskContext(), pickup, kioskWrite, async (req, res) => {
     sendContract(res, CreatePickupPhotoResponse, await createKioskPickupPhoto(getKiosk(req), storage, CreateKioskPickupPhotoRequest.parse(req.body)));
   });
-  router.post('/kiosk/unlisted-pickups', kioskContext(), pickup, idempotent(kioskIdempotencyScope), async (req, res) => {
+  router.post('/kiosk/unlisted-pickups', kioskContext(), pickup, kioskWrite, async (req, res) => {
     sendContract(res, KioskUnlistedPickup, await requestUnlistedPickup(getKiosk(req), storage, KioskUnlistedPickupRequest.parse(req.body)));
   });
   router.get('/kiosk/unlisted-pickups/:pickupEventId', kioskContext(), pickup, async (req, res) => {

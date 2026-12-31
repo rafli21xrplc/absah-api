@@ -11,8 +11,9 @@ import { Router } from 'express';
 import { auditContext } from '../../../shared/audit';
 import { getActor } from '../../../shared/context';
 import { sendContract } from '../../../shared/http';
-import { idempotent } from '../../../shared/idempotency';
+import { idempotent, replayAllowedBy } from '../../../shared/idempotency';
 import { acceptInvitation, inviteMember, previewInvitation } from '../application/invitations';
+import { canInviteMembers } from '../domain/policies';
 import type { Auth } from '../infrastructure/auth';
 import { resolveContext } from './context';
 
@@ -20,7 +21,8 @@ import { resolveContext } from './context';
 export function invitationsRouter(auth: Auth, appUrl: string): Router {
   const router = Router();
 
-  router.post('/school/invitations', resolveContext(auth, { school: 'required' }), idempotent(), async (req, res) => {
+  const inviteOnce = idempotent({ authorizeReplay: replayAllowedBy(canInviteMembers), answer: 'once' });
+  router.post('/school/invitations', resolveContext(auth, { school: 'required' }), inviteOnce, async (req, res) => {
     const input = CreateInvitationRequest.parse(req.body);
     const actor = getActor(req);
     sendContract(res, InvitationResponse, await inviteMember(auth, actor, auditContext(req, actor), input, appUrl), 201);

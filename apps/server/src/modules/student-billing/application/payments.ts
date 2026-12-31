@@ -11,6 +11,7 @@ import { findBill } from '../infrastructure/bill-repo';
 import { insertPayment, lockInstallment, lockMyInstallment, lockPayment, markBillPaid, markInstallmentPaid, myBillIds, openPayments, paymentByProviderRef, pendingWebhooks, unpaidInstallments, updatePayment } from '../infrastructure/payment-repo';
 import { viewBills } from './bills';
 import { toPayment } from './payment-view';
+import { type Tx } from '@absah/db';
 
 /** How long a VA / QRIS stays payable. */
 export const STUDENT_PAYMENT_VALID_HOURS = 24;
@@ -31,6 +32,20 @@ export function myBills(actor: Actor, today: string, now = new Date()): Promise<
   });
 }
 
+/** The actor's own child's (or own) installment; 404 otherwise. */
+async function myInstallment(tx: Tx, actor: Actor, installmentId: string) {
+  const installment = await lockMyInstallment(tx, installmentId, actor.userId, holder(actor));
+  if (!installment) throw new NotFoundError('Tagihan tidak ditemukan.');
+  return installment;
+}
+
+export function assertMayPayInstallment(actor: Actor, installmentId: string): Promise<void> {
+  authorize(actor, canPayStudentBills);
+  return withTenant(scope(actor), async (tx) => {
+    await myInstallment(tx, actor, installmentId);
+  });
+}
+
 /**
  * POST /student-billing/installments/{id}/payments. Only for an installment of the caller's own child's open bill that is
  * not paid; an open attempt of the same method is reused (a second tap is the same VA); otherwise the request is stored
@@ -40,8 +55,7 @@ export async function requestStudentPayment(actor: Actor, auditCtx: AuditContext
   authorize(actor, canPayStudentBills);
   if (!provider) throw new ConflictError('Pembayaran online belum tersedia. Hubungi sekolah untuk cara bayar.', { reason: 'payments_unavailable' });
   return withTenant(scope(actor), async (tx) => {
-    const installment = await lockMyInstallment(tx, installmentId, actor.userId, holder(actor));
-    if (!installment) throw new NotFoundError('Tagihan tidak ditemukan.');
+    const installment = await myInstallment(tx, actor, installmentId);
     if (installment.billStatus === 'void') throw new ConflictError('Tagihan ini dibatalkan.', { reason: 'bill_void' });
     if (installment.paidAt || installment.billStatus === 'paid') throw new ConflictError('Cicilan ini sudah lunas.', { reason: 'already_paid' });
     const open = (await openPayments(tx, installmentId)).find((p) => p.method === input.method && p.provider === provider.name && !(p.expiresAt && p.expiresAt <= now));

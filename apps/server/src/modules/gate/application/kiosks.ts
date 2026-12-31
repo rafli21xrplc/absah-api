@@ -11,7 +11,7 @@ import type { Actor } from '../../../shared/policy';
 import { schoolDate } from '../../../shared/school-date';
 import { canManageKiosks } from '../domain/policies';
 import { parseKioskToken, parsePairingCode } from '../domain/tokens';
-import { findKiosk, insertKiosk, insertPairing, listKiosks, lockOpenPairing, recordHeartbeat, revokeKiosk, schoolOf, usePairing } from '../infrastructure/kiosk-repo';
+import { findKiosk, findLivePairedKiosk, insertKiosk, insertPairing, listKiosks, lockOpenPairing, recordHeartbeat, revokeKiosk, schoolOf, usePairing } from '../infrastructure/kiosk-repo';
 
 const newSecret = () => randomBytes(32).toString('base64url');
 const sameHash = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
@@ -39,8 +39,12 @@ function toKioskDevice(row: Awaited<ReturnType<typeof listKiosks>>[number], now:
   };
 }
 
-export async function createPairing(actor: Actor, auditCtx: AuditContext): Promise<KioskPairing> {
+export function assertKioskManager(actor: Actor): void {
   if (!canManageKiosks.allows(actor)) throw new ForbiddenError('Kios diatur oleh admin atau operator.');
+}
+
+export async function createPairing(actor: Actor, auditCtx: AuditContext): Promise<KioskPairing> {
+  assertKioskManager(actor);
   const secret = newSecret();
   const expiresAt = new Date(Date.now() + KIOSK_PAIRING_TTL_MINUTES * 60_000);
   await withTenant(scope(actor), async (tx) => {
@@ -51,12 +55,12 @@ export async function createPairing(actor: Actor, auditCtx: AuditContext): Promi
 }
 
 export function getKiosks(actor: Actor): Promise<KioskDeviceList> {
-  if (!canManageKiosks.allows(actor)) throw new ForbiddenError('Kios diatur oleh admin atau operator.');
+  assertKioskManager(actor);
   return withTenant(scope(actor), async (tx) => ({ items: (await listKiosks(tx)).map((r) => toKioskDevice(r, Date.now())) }));
 }
 
 export function revoke(actor: Actor, auditCtx: AuditContext, kioskId: string): Promise<KioskDevice> {
-  if (!canManageKiosks.allows(actor)) throw new ForbiddenError('Kios diatur oleh admin atau operator.');
+  assertKioskManager(actor);
   return withTenant(scope(actor), async (tx) => {
     if (!(await findKiosk(tx, kioskId))) throw new NotFoundError('Kios tidak ditemukan.');
     if (await revokeKiosk(tx, kioskId, new Date())) {
@@ -77,6 +81,16 @@ export async function pairingSchool(code: string): Promise<string> {
   const school = parsed ? await withTenant({ schoolId: parsed.schoolId, userId: null }, (tx) => schoolOf(tx, parsed.schoolId)) : undefined;
   if (!school) throw new NotFoundError(BAD_CODE);
   return school.id;
+}
+
+/**
+ * A kept pairing answer holds the device token: it goes back only while the code has not expired
+ * and the kiosk it made is not revoked (ADR 0006).
+ */
+export async function assertPairingReplayable(pairingCode: string): Promise<void> {
+  const code = parsePairingCode(pairingCode);
+  const live = code && (await withTenant({ schoolId: code.schoolId, userId: null }, (tx) => findLivePairedKiosk(tx, hashValue(code.secret), new Date())));
+  if (!live) throw new NotFoundError(BAD_CODE);
 }
 
 /** A kiosk claims a one-time code and receives its device token (shown once). */

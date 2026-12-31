@@ -24,11 +24,19 @@ export function getMyCards(actor: Actor, holder: CardHolder): Promise<MyCards> {
   }));
 }
 
+async function assertHolds(tx: Tx, actor: Actor, holder: CardHolder, studentId: string): Promise<void> {
+  const held = (await heldStudents(tx, actor.userId, holder)).some((r) => r.studentId === studentId);
+  if (!held) throw new NotFoundError('Kartu siswa ini tidak dipegang akun Anda.');
+}
+
+export function assertCardHolder(actor: Actor, holder: CardHolder, studentId: string): Promise<void> {
+  return withTenant(scope(actor), (tx) => assertHolds(tx, actor, holder, studentId));
+}
+
 /** Binds the caller's phone to a card they hold; the previous phone stops working. */
 export function bindCardDevice(actor: Actor, auditCtx: AuditContext, holder: CardHolder, timezone: string, today: string, input: BindCardDeviceRequest): Promise<CardDeviceKeys> {
   return withTenant(scope(actor), async (tx) => {
-    const held = (await heldStudents(tx, actor.userId, holder)).some((r) => r.studentId === input.studentId);
-    if (!held) throw new NotFoundError('Kartu siswa ini tidak dipegang akun Anda.');
+    await assertHolds(tx, actor, holder, input.studentId);
     const card = await lockCard(tx, actor.schoolId, input.studentId);
     const deviceId = uuidv7();
     await bindDevice(tx, card, { deviceId, holder, userId: actor.userId, label: input.label ?? null });

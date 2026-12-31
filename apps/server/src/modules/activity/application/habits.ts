@@ -48,16 +48,30 @@ export function habitJournal(actor: Actor, mode: HabitMode, today: string, stude
   });
 }
 
+/** The student, when the actor may see them (else 404) and is the one who fills the journal. */
+async function filledStudent(tx: Tx, actor: Actor, mode: HabitMode, studentId: string) {
+  const s = await studentOrNotFound(tx, actor, studentId);
+  if (!writes(mode, s)) throw notFiller(mode);
+  return s;
+}
+
+const notFiller = (mode: HabitMode) =>
+  new ConflictError(mode === 'parent' ? 'Jurnal kebiasaan diisi orang tua.' : 'Jurnal kebiasaan diisi siswa sendiri.', { reason: 'not_filler', mode });
+
+export function assertMayFillHabits(actor: Actor, mode: HabitMode, studentId: string): Promise<void> {
+  return withTenant(scope(actor), async (tx) => {
+    await filledStudent(tx, actor, mode, studentId);
+  });
+}
+
 /**
  * PUT /habits/{studentId}/{date}: the parent (mode parent) or the student (mode student) ticks
  * habits of today or the HABIT_EDIT_DAYS before; older dates are locked (409 locked).
  */
 export function putHabits(actor: Actor, mode: HabitMode, today: string, studentId: string, date: string, input: PutHabitsRequest): Promise<HabitDay> {
   return withTenant(scope(actor), async (tx) => {
-    const s = await studentOrNotFound(tx, actor, studentId);
-    if (!writes(mode, s) || !s.enrollmentId) {
-      throw new ConflictError(mode === 'parent' ? 'Jurnal kebiasaan diisi orang tua.' : 'Jurnal kebiasaan diisi siswa sendiri.', { reason: 'not_filler', mode });
-    }
+    const s = await filledStudent(tx, actor, mode, studentId);
+    if (!s.enrollmentId) throw notFiller(mode);
     if (date > today) throw new ValidationError([{ path: 'date', message: 'Tanggal belum tiba.' }]);
     const editableFrom = addDays(today, -HABIT_EDIT_DAYS);
     if (date < editableFrom) throw new ConflictError('Jurnal tanggal ini sudah terkunci.', { reason: 'locked' });
