@@ -3,8 +3,9 @@ import { and, eq, inArray } from 'drizzle-orm';
 import { uuidv7 } from 'uuidv7';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createSchoolWithAdmin } from '../src/modules/platform';
+import { issueInvitation } from '../src/modules/platform/infrastructure/invitation-repo';
 import { setInitialPassword } from '../src/modules/platform/infrastructure/users';
-import { getDb } from '../src/shared/db';
+import { getDb, withTenant } from '../src/shared/db';
 import { buildTestApp, enableTotp, signIn, TEST_ORIGIN, testPhone, type Agent } from './harness';
 
 const t = buildTestApp();
@@ -151,6 +152,57 @@ describe('inviting staff by WhatsApp', () => {
     const code = t.messageSender.lastCodeFor(phoneNumber);
     await agent.post('/api/auth/phone-number/verify').send({ phoneNumber, code }).expect(200);
     await agent.get('/api/v1/me/context').set('X-School-Id', school).expect(200);
+  });
+});
+
+const mentionsEmail = expect.stringContaining('email') as unknown;
+
+/** Admin and operator must use 2FA, which needs a password: an account that only has a number could never pass. */
+describe('roles that require 2FA come with an email login', () => {
+  const accountOf = async (phoneNumber: string) => (await getDb().db.select().from(schema.user).where(eq(schema.user.phoneNumber, phoneNumber)))[0];
+  const rolesOf = async (userId: string) =>
+    (await getDb().db.select().from(schema.memberships).where(and(eq(schema.memberships.schoolId, school), eq(schema.memberships.userId, userId)))).map((m) => `${m.role} ${m.status}`);
+
+  /** An invitation as it could be sent before this rule. */
+  async function sentEarlier(userId: string, role: 'admin' | 'operator') {
+    const membershipId = await t.member(school, userId, role, 'invited');
+    const sent = await withTenant({ schoolId: school, userId: null }, (tx) => issueInvitation(tx, { schoolId: school, membershipId, createdBy: null }));
+    return { membershipId, token: sent.token };
+  }
+
+  it.each(['admin', 'operator'])('refuses inviting a %s by WhatsApp and creates nothing', async (role) => {
+    const phoneNumber = newPhone();
+    const res = await invite({ name: 'Bu Kepala', phoneNumber, role }).expect(400);
+    expect(res.body).toMatchObject({ details: [{ path: 'phoneNumber', message: mentionsEmail }] });
+    expect(await accountOf(phoneNumber)).toBeUndefined();
+  });
+
+  it('refuses giving the role to a staff account that only has a number', async () => {
+    const phoneNumber = newPhone();
+    const { id } = await t.parent(phoneNumber, 'Pak Piket');
+    await t.member(school, id, 'piket');
+    await invite({ name: 'Pak Piket', phoneNumber, role: 'operator' }).expect(400);
+    const byPlaceholder = await invite({ name: 'Pak Piket', email: `${phoneNumber.slice(1)}@phone.absah.invalid`, role: 'admin' }).expect(400);
+    expect(byPlaceholder.body).toMatchObject({ details: [{ path: 'email' }] });
+    expect(await rolesOf(id)).toEqual(['piket active']);
+  });
+
+  it.each(['admin', 'operator'] as const)('does not let a %s invitation sent earlier to such an account be accepted', async (role) => {
+    const { id } = await t.parent(newPhone(), 'Bu Lama');
+    const { token, membershipId } = await sentEarlier(id, role);
+    for (const res of [await preview(token).expect(409), await accept({ token }).expect(409)]) {
+      expect(res.body).toMatchObject({ details: { reason: 'email_required' }, message: mentionsEmail });
+    }
+    expect(await membership(membershipId)).toMatchObject({ status: 'invited' });
+  });
+
+  it('still accepts an earlier invitation when the account signs in with email', async () => {
+    const s = await t.staff('Bu Punya Email');
+    const { token, membershipId } = await sentEarlier(s.id, 'operator');
+    const agent = t.agent();
+    await signIn(agent, s.email).expect(200);
+    await agent.post('/api/v1/invitations/accept').send({ token }).expect(200);
+    expect(await membership(membershipId)).toMatchObject({ status: 'active' });
   });
 });
 

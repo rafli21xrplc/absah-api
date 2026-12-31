@@ -1,9 +1,10 @@
-import { SchoolIdHeader, TWO_FACTOR_REQUIRED_ROLES } from '@absah/contracts';
+import { SchoolIdHeader } from '@absah/contracts';
 import { fromNodeHeaders } from 'better-auth/node';
 import type { RequestHandler } from 'express';
 import { loadCapabilities } from '../../../shared/capability';
 import type { RequestContext } from '../../../shared/context';
 import { ForbiddenError, TwoFactorRequiredError, UnauthenticatedError, ValidationError } from '../../../shared/errors';
+import { requiresTwoFactor } from '../domain/policies';
 import type { Auth } from '../infrastructure/auth';
 import { listActiveMemberships } from '../infrastructure/membership-repo';
 
@@ -37,7 +38,7 @@ export function resolveContext(auth: Auth, options: ResolveContextOptions): Requ
       if (!membership) throw new ForbiddenError('Anda bukan anggota sekolah ini.');
       schoolId = membership.schoolId;
       roles = membership.roles;
-      if (!user.twoFactorEnabled && roles.some((r) => TWO_FACTOR_REQUIRED_ROLES.includes(r))) {
+      if (!user.twoFactorEnabled && roles.some(requiresTwoFactor)) {
         throw new TwoFactorRequiredError();
       }
       caps = await loadCapabilities({ schoolId, userId: user.id }, membership, req.log);

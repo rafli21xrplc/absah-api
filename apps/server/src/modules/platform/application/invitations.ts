@@ -11,7 +11,7 @@ import { withTenant } from '../../../shared/db';
 import { ConflictError, ForbiddenError, NotFoundError, UnauthenticatedError, ValidationError } from '../../../shared/errors';
 import { emit } from '../../../shared/outbox';
 import type { Actor } from '../../../shared/policy';
-import { canInviteMembers } from '../domain/policies';
+import { canInviteMembers, requiresTwoFactor } from '../domain/policies';
 import type { Auth } from '../infrastructure/auth';
 import {
   findMembership,
@@ -32,6 +32,13 @@ import {
   setInitialPassword,
 } from '../infrastructure/users';
 
+const NEEDS_EMAIL = 'Admin dan operator wajib memakai verifikasi dua langkah, yang butuh login email dan kata sandi.';
+
+function assertEmailInvite(input: CreateInvitationRequest): void {
+  if (!requiresTwoFactor(input.role) || (input.email && !isPhoneOnlyEmail(input.email))) return;
+  throw new ValidationError([{ path: input.email ? 'email' : 'phoneNumber', message: `${NEEDS_EMAIL} Undang lewat email.` }]);
+}
+
 /**
  * Invites a staff member (PLT-12). Reuses an existing account with the same email or WhatsApp
  * number, creates an invited membership (or refreshes the link of a pending one) and returns the
@@ -45,6 +52,7 @@ export async function inviteMember(
   appUrl: string,
 ): Promise<InvitationResponse> {
   authorize(actor, canInviteMembers);
+  assertEmailInvite(input);
 
   const existing = input.email ? await findUserByEmail(auth, input.email) : await findUserByPhone(auth, input.phoneNumber ?? '');
   const userId =
@@ -90,6 +98,10 @@ async function readInvitation(auth: Auth, token: string) {
   const user = await findUserById(auth, invitation.userId);
   if (!user) throw notFound();
   const otp = isPhoneOnlyEmail(user.email);
+  // Sent before the rule of assertEmailInvite: accepting it would leave the person shut out of the school.
+  if (otp && requiresTwoFactor(invitation.role)) {
+    throw new ConflictError(`${NEEDS_EMAIL} Minta admin sekolah mengirim undangan baru ke email Anda.`, { reason: 'email_required' });
+  }
   return {
     parsed,
     invitation,
