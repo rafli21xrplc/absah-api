@@ -2,22 +2,25 @@ import { CreatedWebhook, CreateWebhookRequest, UpdateWebhookRequest, Webhook, We
 import { Router } from 'express';
 import { auditContext } from '../../../shared/audit';
 import { requireCap } from '../../../shared/capability';
+import { authorize } from '../../../shared/authorize';
 import { getActor } from '../../../shared/context';
 import { sendContract } from '../../../shared/http';
 import { idempotent } from '../../../shared/idempotency';
 import { resolveContext, type Auth } from '../../platform';
 import { createWebhookEndpoint, deleteWebhookEndpoint, listWebhookDeliveries, listWebhookEndpoints, testWebhookEndpoint, updateWebhookEndpoint } from '../application/webhooks';
+import { canManageIntegrations } from '../domain/policies';
 
 /** PLT-09: the admin manages where the school's webhooks go. Behind platform.openApi. */
 export function webhooksRouter(auth: Auth): Router {
   const router = Router();
   const admin = [resolveContext(auth, { school: 'required' }), requireCap('platform.openApi')];
+  const secretOnce = idempotent({ authorizeReplay: (req) => authorize(getActor(req), canManageIntegrations), answer: 'once' });
 
   router.get('/integrations/webhooks', ...admin, async (req, res) => {
     res.set('Cache-Control', 'no-store');
     sendContract(res, WebhookList, await listWebhookEndpoints(getActor(req)));
   });
-  router.post('/integrations/webhooks', ...admin, idempotent(), async (req, res) => {
+  router.post('/integrations/webhooks', ...admin, secretOnce, async (req, res) => {
     const actor = getActor(req);
     res.set('Cache-Control', 'no-store');
     sendContract(res, CreatedWebhook, await createWebhookEndpoint(actor, auditContext(req, actor), CreateWebhookRequest.parse(req.body)), 201);

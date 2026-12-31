@@ -18,6 +18,16 @@ export async function lockOpenPairing(tx: Tx, secretHash: string, now: Date) {
   return row;
 }
 
+/** The working kiosk a not yet expired code was used for. */
+export async function findLivePairedKiosk(tx: Tx, secretHash: string, now: Date) {
+  const [row] = await tx
+    .select({ id: k.id })
+    .from(p)
+    .innerJoin(k, eq(k.id, p.kioskDeviceId))
+    .where(and(eq(p.secretHash, secretHash), gt(p.expiresAt, now), isNull(k.revokedAt)));
+  return row;
+}
+
 export async function usePairing(tx: Tx, id: string, kioskDeviceId: string, at: Date) {
   await tx.update(p).set({ usedAt: at, kioskDeviceId }).where(eq(p.id, id));
 }

@@ -14,7 +14,7 @@ const timezoneOf = (req: Request) => {
 };
 
 // A replayed answer carries the medical notes: whoever is no longer petugas UKS must not get them back.
-const staffWrite = idempotent(undefined, { authorizeReplay: (req) => assertUksStaff(getActor(req)) });
+const staffWrite = idempotent({ authorizeReplay: (req) => assertUksStaff(getActor(req)) });
 
 /** UKS visits (KSW-08), behind student.uks. */
 export function uksRouter(auth: Auth): Router {

@@ -79,13 +79,12 @@ describe('Webhook addresses (PLT-09)', () => {
     expect(await list(admin)).toHaveLength(1);
   });
 
-  it('a retry with the same Idempotency-Key returns the same secret, not a second address', async () => {
+  it('a retry with the same Idempotency-Key makes no second address and does not show the secret again', async () => {
     const key = uuidv7();
     const before = (await list(admin)).length;
-    const first = await create(admin, { url: 'https://satu.example/in', events: ['leave.cancelled'] }, school, key).expect(201);
-    const again = await create(admin, { url: 'https://satu.example/in', events: ['leave.cancelled'] }, school, key).expect(201);
-    expect(again.headers['idempotent-replayed']).toBe('true');
-    expect((again.body as CreatedWebhook).secret).toBe((first.body as CreatedWebhook).secret);
+    await create(admin, { url: 'https://satu.example/in', events: ['leave.cancelled'] }, school, key).expect(201);
+    const again = await create(admin, { url: 'https://satu.example/in', events: ['leave.cancelled'] }, school, key).expect(409);
+    expect(again.body).toMatchObject({ details: { reason: 'shown_once' } });
     expect((await list(admin)).length).toBe(before + 1);
   });
 

@@ -70,13 +70,12 @@ describe('API keys of the open API (PLT-09)', () => {
     await create(admin, { name: 'Ekstra', scopes: ['attendance:read'], owner: 'x' }).expect(400);
   });
 
-  it('a retry with the same Idempotency-Key gives the same key, not a second one', async () => {
+  it('a retry with the same Idempotency-Key makes no second key and does not show it again', async () => {
     const key = uuidv7();
     const before = (await list(admin)).length;
-    const first = await create(admin, { name: 'Sekali saja', scopes: ['attendance:read'] }, school, key).expect(201);
-    const again = await create(admin, { name: 'Sekali saja', scopes: ['attendance:read'] }, school, key).expect(201);
-    expect(again.headers['idempotent-replayed']).toBe('true');
-    expect((again.body as CreatedApiKey).key).toBe((first.body as CreatedApiKey).key);
+    await create(admin, { name: 'Ulang', scopes: ['attendance:read'] }, school, key).expect(201);
+    const again = await create(admin, { name: 'Ulang', scopes: ['attendance:read'] }, school, key).expect(409);
+    expect(again.body).toMatchObject({ details: { reason: 'shown_once' } });
     expect((await list(admin)).length).toBe(before + 1);
   });
 

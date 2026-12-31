@@ -8,8 +8,8 @@ import { idempotent } from '../../../shared/idempotency';
 import { resolveContext, type Auth } from '../../platform';
 import { assertCanPost, assertCanRetract, findStudents, getSettings, getThread, listThreads, postMessage, readThread, retract, updateSettings } from '../application/liaison';
 
-const postWrite = idempotent(undefined, { authorizeReplay: (req) => assertCanPost(getActor(req), LiaisonStudentParam.parse(req.params).studentId) });
-const retractWrite = idempotent(undefined, { authorizeReplay: (req) => assertCanRetract(getActor(req), LiaisonMessageParam.parse(req.params).messageId) });
+const postWrite = idempotent({ authorizeReplay: (req) => assertCanPost(getActor(req), LiaisonStudentParam.parse(req.params).studentId) });
+const retractWrite = idempotent({ authorizeReplay: (req) => assertCanRetract(getActor(req), LiaisonMessageParam.parse(req.params).messageId) });
 
 /** Buku penghubung (ORT-07): orang tua in the PWA, wali kelas and guru mapel on the staff web. */
 export function liaisonRouter(auth: Auth): Router {

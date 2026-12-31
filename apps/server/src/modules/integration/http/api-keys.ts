@@ -2,22 +2,25 @@ import { ApiKey, ApiKeyIdParam, ApiKeyList, CreateApiKeyRequest, CreatedApiKey }
 import { Router } from 'express';
 import { auditContext } from '../../../shared/audit';
 import { requireCap } from '../../../shared/capability';
+import { authorize } from '../../../shared/authorize';
 import { getActor } from '../../../shared/context';
 import { sendContract } from '../../../shared/http';
 import { idempotent } from '../../../shared/idempotency';
 import { resolveContext, type Auth } from '../../platform';
 import { createApiKey, listApiKeys, revokeApiKey } from '../application/api-keys';
+import { canManageIntegrations } from '../domain/policies';
 
 /** PLT-09: the admin manages the school's open API keys. Behind platform.openApi. */
 export function apiKeysRouter(auth: Auth): Router {
   const router = Router();
   const admin = [resolveContext(auth, { school: 'required' }), requireCap('platform.openApi')];
+  const secretOnce = idempotent({ authorizeReplay: (req) => authorize(getActor(req), canManageIntegrations), answer: 'once' });
 
   router.get('/integrations/api-keys', ...admin, async (req, res) => {
     res.set('Cache-Control', 'no-store');
     sendContract(res, ApiKeyList, await listApiKeys(getActor(req)));
   });
-  router.post('/integrations/api-keys', ...admin, idempotent(), async (req, res) => {
+  router.post('/integrations/api-keys', ...admin, secretOnce, async (req, res) => {
     const actor = getActor(req);
     res.set('Cache-Control', 'no-store');
     sendContract(res, CreatedApiKey, await createApiKey(actor, auditContext(req, actor), CreateApiKeyRequest.parse(req.body)), 201);

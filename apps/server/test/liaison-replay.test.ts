@@ -1,16 +1,17 @@
 import { schema } from '@absah/db';
 import { and, eq, sql } from 'drizzle-orm';
 import { uuidv7 } from 'uuidv7';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, it } from 'vitest';
 import { getDb, withTenant } from '../src/shared/db';
 import { buildTestApp, enableTotp, signIn, type Agent } from './harness';
+import { expectRefusedLikeANewRequest, expectReplayed, keep, type Kept } from './replay-helpers';
 
 const t = buildTestApp();
 afterAll(() => t.cleanup());
 
 // A stored buku penghubung answer is the whole thread: it goes back only to someone who may still have it (SEC-01 B1).
 type Person = { id: string; agent: Agent };
-type Call = { path: string; body: object; key: string; first: unknown };
+type Call = { path: string; body: object; key: string };
 type Thread = { messages: { id: string; mine: boolean }[] };
 type Role = 'guru' | 'orang_tua' | 'admin';
 
@@ -25,9 +26,6 @@ let ortu: Person;
 let promoted: Person;
 const key = () => `putar-${uuidv7()}`;
 const send = (who: Person, c: Pick<Call, 'path' | 'body' | 'key'>) => who.agent.post(`/api/v1/liaison${c.path}`).set('X-School-Id', school).set('Idempotency-Key', c.key).send(c.body);
-/** An error answer without the id that differs on every request. */
-const refused = (res: { body: unknown }) => ({ ...(res.body as object), requestId: undefined });
-
 async function person(name: string, role: Role): Promise<Person> {
   const u = await t.staff(name);
   await t.member(school, u.id, role);
@@ -36,35 +34,14 @@ async function person(name: string, role: Role): Promise<Person> {
   return { id: u.id, agent };
 }
 
-async function call(who: Person, path: string, body: object): Promise<Call> {
-  const c = { path, body, key: key() };
-  return { ...c, first: (await send(who, c).expect(200)).body as unknown };
-}
+const call = (who: Person, path: string, body: object): Promise<Kept> => keep((k) => send(who, { path, body, key: k }));
 
 /** One message and its retraction, both with keys that are kept for resending. */
-async function postAndRetract(who: Person): Promise<Call[]> {
+async function postAndRetract(who: Person): Promise<Kept[]> {
   const posted = await call(who, `/students/${child}/messages`, { body: `Pesan ${uuidv7()}` });
-  const own = (posted.first as Thread).messages.filter((m) => m.mine).at(-1);
-  return [posted, await call(who, `/messages/${own?.id}/retract`, {})];
+  return [posted, await call(who, `/messages/${lastOwn(posted)}/retract`, {})];
 }
-
-async function expectSameAnswer(who: Person, calls: Call[]) {
-  for (const c of calls) {
-    const res = await send(who, c).expect(200);
-    expect(res.headers['idempotent-replayed']).toBe('true');
-    expect(res.body).toEqual(c.first);
-  }
-}
-
-async function expectRefusedLikeANewRequest(who: Person, calls: Pick<Call, 'path' | 'body' | 'key'>[], status: number) {
-  for (const c of calls) {
-    const fresh = await send(who, { ...c, key: key() }).expect(status);
-    const res = await send(who, c).expect(status);
-    expect(res.headers['idempotent-replayed']).toBeUndefined();
-    expect(refused(res)).toEqual(refused(fresh));
-    expect(res.text).not.toMatch(/RAHASIA|ANI PUTAR/);
-  }
-}
+const lastOwn = (posted: Kept) => (posted.first.body as Thread).messages.filter((m) => m.mine).at(-1)?.id;
 
 beforeAll(async () => {
   school = await t.school('smp', 'SMP Putar Ulang Penghubung');
@@ -109,13 +86,13 @@ describe.each([
     revoke: () => withTenant({ schoolId: school, userId: null }, (tx) => tx.delete(schema.studentGuardians).where(eq(schema.studentGuardians.guardianId, guardianId))),
   },
 ])('replay for $name (role unchanged)', ({ who, revoke }) => {
-  let calls: Call[];
+  let calls: Kept[];
   beforeAll(async () => {
     calls = await postAndRetract(who());
   });
 
   it('gives the same answers while still a participant', async () => {
-    await expectSameAnswer(who(), calls);
+    await expectReplayed(calls);
   });
 
   describe('afterwards', () => {
@@ -127,7 +104,7 @@ describe.each([
       ['posting', 0],
       ['retracting', 1],
     ])('answers %s like a new request (404)', async (_route, i) => {
-      await expectRefusedLikeANewRequest(who(), calls.slice(i, i + 1), 404);
+      await expectRefusedLikeANewRequest(calls.slice(i, i + 1), 404);
     });
   });
 });
@@ -138,7 +115,7 @@ describe('replay for a guru who became admin', () => {
     await getDb().db.update(schema.memberships).set({ role: 'admin' }).where(and(eq(schema.memberships.schoolId, school), eq(schema.memberships.userId, promoted.id)));
     await withTenant({ schoolId: school, userId: null }, (tx) => tx.delete(schema.scheduleSlots).where(eq(schema.scheduleSlots.teacherId, promoted.id)));
     await enableTotp(promoted.agent);
-    await expectRefusedLikeANewRequest(promoted, [posted], 403);
+    await expectRefusedLikeANewRequest([posted], 403);
   });
 });
 
@@ -147,11 +124,11 @@ describe('retracting a permanent message after losing access', () => {
     const former = await person('Wali Sementara', 'guru');
     await withTenant({ schoolId: school, userId: null }, (tx) => tx.update(schema.classes).set({ homeroomTeacherId: former.id }).where(eq(schema.classes.id, classId)));
     const posted = await call(former, `/students/${child}/messages`, { body: 'Pesan lama' });
-    const id = (posted.first as Thread).messages.filter((m) => m.mine).at(-1)?.id;
+    const id = lastOwn(posted);
     await getDb().db.execute(sql`update communication_messages set created_at = now() - interval '16 minutes' where id = ${id}::uuid`);
-    const c = { path: `/messages/${id}/retract`, body: {}, key: key() };
-    await send(former, c).expect(409);
+    const c = { send: (k: string) => send(former, { path: `/messages/${id}/retract`, body: {}, key: k }), key: key() };
+    await c.send(c.key).expect(409);
     await withTenant({ schoolId: school, userId: null }, (tx) => tx.update(schema.classes).set({ homeroomTeacherId: null }).where(eq(schema.classes.id, classId)));
-    await expectRefusedLikeANewRequest(former, [c], 404);
+    await expectRefusedLikeANewRequest([c], 404);
   });
 });

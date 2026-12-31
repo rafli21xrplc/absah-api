@@ -9,8 +9,8 @@ import { idempotent } from '../../../shared/idempotency';
 import { schoolDate } from '../../../shared/school-date';
 import { resolveContext, type Auth } from '../../platform';
 import { arrivalBoard, gateToday, recordManualArrival } from '../application/arrivals';
-import { bindCardDevice, getDeviceKeys, getMyCards } from '../application/cards';
-import { createPairing, getKiosks, revoke } from '../application/kiosks';
+import { assertCardHolder, bindCardDevice, getDeviceKeys, getMyCards } from '../application/cards';
+import { assertKioskManager, createPairing, getKiosks, revoke } from '../application/kiosks';
 import { leaveVisitor, listVisitors, visitorPhotoLink } from '../application/visitors';
 
 function schoolClock(req: Request) {
@@ -24,7 +24,12 @@ export function gateRouter(auth: Auth, storage: ObjectStorage): Router {
   const router = Router();
   const gate = [resolveContext(auth, { school: 'required' }), requireCap('gate.enabled')];
 
-  router.post('/gate/kiosks/pairings', ...gate, idempotent(), async (req, res) => {
+  const pairingWrite = idempotent({ authorizeReplay: (req) => assertKioskManager(getActor(req)), answer: 'once' });
+  const bindWrite = idempotent({
+    authorizeReplay: (req) => assertCardHolder(getActor(req), schoolClock(req).holder, BindCardDeviceRequest.parse(req.body).studentId),
+  });
+
+  router.post('/gate/kiosks/pairings', ...gate, pairingWrite, async (req, res) => {
     const actor = getActor(req);
     sendContract(res, KioskPairing, await createPairing(actor, auditContext(req, actor)));
   });
@@ -39,7 +44,7 @@ export function gateRouter(auth: Auth, storage: ObjectStorage): Router {
   router.get('/cards/mine', ...gate, async (req, res) => {
     sendContract(res, MyCards, await getMyCards(getActor(req), schoolClock(req).holder));
   });
-  router.post('/cards/devices', ...gate, idempotent(), async (req, res) => {
+  router.post('/cards/devices', ...gate, bindWrite, async (req, res) => {
     const actor = getActor(req);
     const { timezone, today, holder } = schoolClock(req);
     sendContract(res, CardDeviceKeys, await bindCardDevice(actor, auditContext(req, actor), holder, timezone, today, BindCardDeviceRequest.parse(req.body)));

@@ -166,13 +166,12 @@ describe('validation, roles and idempotency', () => {
     await invite({ name: 'X Y', email: newEmail(), role: 'guru' }, guru).expect(403);
   });
 
-  it('replays the same link for a retried request', async () => {
+  it('does not show the link again for a retried request, and makes no second one', async () => {
     const idem = `inv-${uuidv7()}`;
     const body = { name: 'Bu Retry', email: newEmail(), role: 'guru' };
     const first = await invite(body, admin, idem).expect(201);
-    const retry = await invite(body, admin, idem).expect(201);
-    expect(retry.headers['idempotent-replayed']).toBe('true');
-    expect(retry.body).toEqual(first.body);
+    const retry = await invite(body, admin, idem).expect(409);
+    expect(retry.body).toMatchObject({ code: 'CONFLICT', details: { reason: 'shown_once' } });
     await preview(tokenOf(first)).expect(200);
   });
 

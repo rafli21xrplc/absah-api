@@ -36,8 +36,8 @@ const HOUR = 60 * 60 * 1000;
 
 // A replayed answer never reaches the use case, so whoever has stopped being allowed would otherwise still get the case
 // (or the team) as it was.
-const recipientWrite = idempotent(undefined, { authorizeReplay: (req) => assertRecipient(getActor(req)) });
-const appointerWrite = idempotent(undefined, { authorizeReplay: (req) => assertAppointer(getActor(req)) });
+const recipientWrite = idempotent({ authorizeReplay: (req) => assertRecipient(getActor(req)) });
+const appointerWrite = idempotent({ authorizeReplay: (req) => assertAppointer(getActor(req)) });
 
 /** TPPK (KSW-06/07), behind student.tppk. */
 export function tppkRouter(auth: Auth): Router {

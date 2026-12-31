@@ -10,7 +10,7 @@ import { assertCounselingWriter, completeCounselingFollowUp, findCounselingStude
 import { todayOf } from './clock';
 
 // A replayed answer carries the note: whoever is no longer guru BK must not get it back.
-const writerWrite = idempotent(undefined, { authorizeReplay: (req) => assertCounselingWriter(getActor(req)) });
+const writerWrite = idempotent({ authorizeReplay: (req) => assertCounselingWriter(getActor(req)) });
 
 /** BK notes (KSW-05), behind student.counseling. */
 export function counselingRouter(auth: Auth): Router {
