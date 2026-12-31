@@ -23,6 +23,7 @@ function schoolClock(req: Request) {
 export function gateRouter(auth: Auth, storage: ObjectStorage): Router {
   const router = Router();
   const gate = [resolveContext(auth, { school: 'required' }), requireCap('gate.enabled')];
+  const kioskWrite = idempotent({ authorizeReplay: (req) => assertKioskManager(getActor(req)) });
   const arrivalWrite = idempotent({ authorizeReplay: (req) => assertMayRecordArrivals(getActor(req)) });
   const visitorWrite = idempotent({ authorizeReplay: (req) => assertMayManageVisitors(getActor(req)) });
 
@@ -38,7 +39,7 @@ export function gateRouter(auth: Auth, storage: ObjectStorage): Router {
   router.get('/gate/kiosks', ...gate, async (req, res) => {
     sendContract(res, KioskDeviceList, await getKiosks(getActor(req)));
   });
-  router.post('/gate/kiosks/:kioskId/revoke', ...gate, idempotent(), async (req, res) => {
+  router.post('/gate/kiosks/:kioskId/revoke', ...gate, kioskWrite, async (req, res) => {
     const actor = getActor(req);
     sendContract(res, KioskDevice, await revoke(actor, auditContext(req, actor), KioskIdParam.parse(req.params).kioskId));
   });

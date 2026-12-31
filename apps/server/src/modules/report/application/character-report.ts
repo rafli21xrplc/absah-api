@@ -15,18 +15,29 @@ import { canReadAllRecaps } from '../domain/policies';
 import { classesOfYear, enrollmentDays, findClassOfYear, findJob, findSemester, insertJob, principalName, schoolInfo, studentsOfClass, type ExportJobRow } from '../infrastructure/export-repo';
 import { view } from './export-view';
 
+/** The semester and class, when the actor may make this class's report. */
+async function reportable(tx: Tx, actor: Actor, input: CreateCharacterReportRequest) {
+  const semester = await findSemester(tx, input.semesterId);
+  if (!semester) throw new NotFoundError('Semester tidak ditemukan.');
+  const cls = await findClassOfYear(tx, input.classId, semester.academicYearId);
+  if (!cls) throw new NotFoundError('Rombel tidak ditemukan pada tahun ajaran semester ini.');
+  if (!canReadAllRecaps.allows(actor) && cls.homeroomId !== actor.userId) throw new ForbiddenError('Rapor karakter hanya untuk wali kelas rombel ini dan pimpinan sekolah.');
+  return { semester, cls };
+}
+
+export function assertMayReport(actor: Actor, input: CreateCharacterReportRequest): Promise<void> {
+  return withTenant({ schoolId: actor.schoolId, userId: actor.userId }, async (tx) => {
+    await reportable(tx, actor, input);
+  });
+}
+
 /**
  * KEG-04: queue the semester character report of one rombel. Managers (kepsek, wakasek, admin) may ask for any rombel, a wali kelas
  * only for theirs; the job is an ordinary export, so it is listed, polled and downloaded like the rekap files.
  */
 export function requestCharacterReport(actor: Actor, auditCtx: AuditContext, input: CreateCharacterReportRequest): Promise<ExportJob> {
-  const all = canReadAllRecaps.allows(actor);
   return withTenant({ schoolId: actor.schoolId, userId: actor.userId }, async (tx) => {
-    const semester = await findSemester(tx, input.semesterId);
-    if (!semester) throw new NotFoundError('Semester tidak ditemukan.');
-    const cls = await findClassOfYear(tx, input.classId, semester.academicYearId);
-    if (!cls) throw new NotFoundError('Rombel tidak ditemukan pada tahun ajaran semester ini.');
-    if (!all && cls.homeroomId !== actor.userId) throw new ForbiddenError('Rapor karakter hanya untuk wali kelas rombel ini dan pimpinan sekolah.');
+    const { semester, cls } = await reportable(tx, actor, input);
     const id = uuidv7();
     await insertJob(tx, { id, schoolId: actor.schoolId, target: 'rapor_karakter', format: 'pdf', semesterId: semester.id, classId: cls.id, stream: null, fileKey: storageKey(actor.schoolId, 'exports', id), requestedBy: actor.userId });
     await audit(tx, auditCtx, 'export.requested', { type: 'export_job', id }, { after: { target: 'rapor_karakter', format: 'pdf', semesterId: semester.id, classId: cls.id } });

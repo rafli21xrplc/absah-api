@@ -1,5 +1,5 @@
 import { CAPABILITIES } from '@absah/capabilities';
-import { PKL_ATTACHMENT_TYPES } from '@absah/contracts';
+import { PKL_ATTACHMENT_TYPES, XLSX_CONTENT_TYPE } from '@absah/contracts';
 import { schema } from '@absah/db';
 import { eq } from 'drizzle-orm';
 import type { Test } from 'supertest';
@@ -100,6 +100,30 @@ describe('stored answers of routes that need a role', () => {
     ['post', `/student-billing/bills/${id()}/void`, { reason: 'Salah terbit' }],
     ['post', `/teacher-leaves/${id()}/decide`, { approve: true }],
     ['post', '/substitutions', { sessionId: id(), substituteId: w.users.guru }],
+  ]);
+
+  roleRoutes('schedule and school settings', 'admin', () => [
+    ['post', '/subjects', { name: 'Jaringan' }],
+    ['put', '/schedule/periods', { days: [{ day: 1, periods: [{ number: 1, startsAt: '07:00', endsAt: '07:45' }] }] }],
+    ['put', '/schedule/slots', { ownerType: 'class', ownerId: classId, day: 1, period: 1, subjectId: id(), teacherId: null }],
+    ['delete', `/schedule/slots/${id()}`],
+    ['patch', `/classes/${classId}`, { homeroomTeacherId: null }],
+    ['post', '/schedule/imports', { fileName: 'jadwal.xlsx', fileSize: 1000, contentType: XLSX_CONTENT_TYPE }],
+    ['post', `/schedule/imports/${id()}/commit`, { fingerprint: 'x' }],
+    ['patch', '/school/profile', { name: 'SMK Putar Ulang' }],
+    ['put', '/school/capabilities', { values: { 'gate.visitors': true } }],
+  ]);
+
+  roleRoutes('integrations, kiosks, MBG, exports and subscription', 'admin', () => [
+    ['patch', `/integrations/webhooks/${id()}`, { active: false }],
+    ['delete', `/integrations/webhooks/${id()}`],
+    ['post', `/integrations/webhooks/${id()}/test`],
+    ['post', `/integrations/api-keys/${id()}/revoke`],
+    ['post', `/gate/kiosks/${id()}/revoke`],
+    ['post', '/mbg/daily/recount'],
+    ['put', '/mbg/settings', { cutoffTime: '09:00', picName: 'Bu PIC', picPhone: '+628123456700' }],
+    ['post', '/workspace/exports', { includeFiles: false }],
+    ['post', `/billing/invoices/${id()}/payments`, { method: 'qris' }],
   ]);
 
   roleRoutes('a student’s PKL journal', 'siswa', () => [

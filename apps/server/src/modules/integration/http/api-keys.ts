@@ -24,7 +24,7 @@ export function apiKeysRouter(auth: Auth): Router {
     res.set('Cache-Control', 'no-store');
     sendContract(res, CreatedApiKey, await createApiKey(actor, auditContext(req, actor), CreateApiKeyRequest.parse(req.body)), 201);
   });
-  router.post('/integrations/api-keys/:keyId/revoke', ...admin, idempotent(), async (req, res) => {
+  router.post('/integrations/api-keys/:keyId/revoke', ...admin, idempotent({ authorizeReplay: replayAllowedBy(canManageIntegrations) }), async (req, res) => {
     const actor = getActor(req);
     sendContract(res, ApiKey, await revokeApiKey(actor, auditContext(req, actor), ApiKeyIdParam.parse(req.params).keyId));
   });

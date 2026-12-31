@@ -4,11 +4,12 @@ import { auditContext } from '../../../shared/audit';
 import { requireCap } from '../../../shared/capability';
 import { getActor } from '../../../shared/context';
 import { sendContract } from '../../../shared/http';
-import { idempotent } from '../../../shared/idempotency';
+import { idempotent, replayAllowedBy } from '../../../shared/idempotency';
 import { resolveContext, type Auth } from '../../platform';
 import { getMbgSettings, mbgDaily, updateMbgSettings } from '../application/mbg';
 import { recountMbg } from '../application/mbg-cutoff';
 import { mbgForecast } from '../application/mbg-forecast';
+import { canManageMbg } from '../domain/policies';
 
 /** Jumlah hadir MBG (RKP-08), only for schools that receive MBG (mbg.enabled). */
 export function mbgRouter(auth: Auth): Router {
@@ -20,7 +21,7 @@ export function mbgRouter(auth: Auth): Router {
     sendContract(res, MbgDaily, await mbgDaily(getActor(req), date));
   });
 
-  router.post('/mbg/daily/recount', ...school, idempotent(), async (req, res) => {
+  router.post('/mbg/daily/recount', ...school, idempotent({ authorizeReplay: replayAllowedBy(canManageMbg) }), async (req, res) => {
     const actor = getActor(req);
     sendContract(res, MbgDaily, await recountMbg(actor, auditContext(req, actor)));
   });
@@ -33,7 +34,7 @@ export function mbgRouter(auth: Auth): Router {
     sendContract(res, MbgSettings, await getMbgSettings(getActor(req)));
   });
 
-  router.put('/mbg/settings', ...school, idempotent(), async (req, res) => {
+  router.put('/mbg/settings', ...school, idempotent({ authorizeReplay: replayAllowedBy(canManageMbg) }), async (req, res) => {
     const actor = getActor(req);
     sendContract(res, MbgSettings, await updateMbgSettings(actor, auditContext(req, actor), UpdateMbgSettingsRequest.parse(req.body)));
   });

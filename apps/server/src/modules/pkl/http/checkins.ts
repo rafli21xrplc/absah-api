@@ -4,7 +4,7 @@ import { auditContext } from '../../../shared/audit';
 import { requireCap } from '../../../shared/capability';
 import { getActor } from '../../../shared/context';
 import { sendContract } from '../../../shared/http';
-import { idempotent } from '../../../shared/idempotency';
+import { idempotent, replayToCaller } from '../../../shared/idempotency';
 import { resolveContext, type Auth } from '../../platform';
 import { myPklToday, recordCheckin } from '../application/checkins';
 import { timezoneOf } from './clock';
@@ -18,7 +18,7 @@ export function pklCheckinsRouter(auth: Auth): Router {
     sendContract(res, PklToday, await myPklToday(getActor(req), timezoneOf(req)));
   });
   // idempotent() requires the Idempotency-Key header (CLAUDE.md rule 2: PKL check-in).
-  router.post('/pkl/checkins', ...pkl, idempotent(), async (req, res) => {
+  router.post('/pkl/checkins', ...pkl, idempotent({ authorizeReplay: replayToCaller }), async (req, res) => {
     const actor = getActor(req);
     sendContract(res, PklCheckin, await recordCheckin(actor, auditContext(req, actor), timezoneOf(req), PklCheckinBody.parse(req.body)), 201);
   });

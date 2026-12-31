@@ -24,11 +24,11 @@ export function webhooksRouter(auth: Auth): Router {
     res.set('Cache-Control', 'no-store');
     sendContract(res, CreatedWebhook, await createWebhookEndpoint(actor, auditContext(req, actor), CreateWebhookRequest.parse(req.body)), 201);
   });
-  router.patch('/integrations/webhooks/:webhookId', ...admin, idempotent(), async (req, res) => {
+  router.patch('/integrations/webhooks/:webhookId', ...admin, idempotent({ authorizeReplay: replayAllowedBy(canManageIntegrations) }), async (req, res) => {
     const actor = getActor(req);
     sendContract(res, Webhook, await updateWebhookEndpoint(actor, auditContext(req, actor), WebhookIdParam.parse(req.params).webhookId, UpdateWebhookRequest.parse(req.body)));
   });
-  router.delete('/integrations/webhooks/:webhookId', ...admin, idempotent(), async (req, res) => {
+  router.delete('/integrations/webhooks/:webhookId', ...admin, idempotent({ authorizeReplay: replayAllowedBy(canManageIntegrations) }), async (req, res) => {
     const actor = getActor(req);
     await deleteWebhookEndpoint(actor, auditContext(req, actor), WebhookIdParam.parse(req.params).webhookId);
     res.status(204).end();
@@ -37,7 +37,7 @@ export function webhooksRouter(auth: Auth): Router {
     res.set('Cache-Control', 'no-store');
     sendContract(res, WebhookDeliveryList, await listWebhookDeliveries(getActor(req), WebhookIdParam.parse(req.params).webhookId));
   });
-  router.post('/integrations/webhooks/:webhookId/test', ...admin, idempotent(), async (req, res) => {
+  router.post('/integrations/webhooks/:webhookId/test', ...admin, idempotent({ authorizeReplay: replayAllowedBy(canManageIntegrations) }), async (req, res) => {
     const actor = getActor(req);
     sendContract(res, WebhookTestQueued, await testWebhookEndpoint(actor, auditContext(req, actor), WebhookIdParam.parse(req.params).webhookId), 202);
   });

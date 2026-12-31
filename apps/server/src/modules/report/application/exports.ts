@@ -34,25 +34,43 @@ import {
 
 const tenant = (actor: Actor) => ({ schoolId: actor.schoolId, userId: actor.userId });
 
+const all = (actor: Actor) => canReadAllRecaps.allows(actor);
+
+function assertNamesClass(actor: Actor, classId: string | undefined): void {
+  if (!all(actor) && !classId) throw new ForbiddenError('Ekspor semua rombel untuk pimpinan sekolah dan operator.');
+}
+
+/** The semester, and the class (if one is named) as far as the actor may export it. */
+async function exportable(tx: Tx, actor: Actor, input: Pick<CreateExportRequest, 'semesterId' | 'classId'>) {
+  const semester = await findSemester(tx, input.semesterId);
+  if (!semester) throw new NotFoundError('Semester tidak ditemukan.');
+  if (input.classId) {
+    const cls = await findClassOfYear(tx, input.classId, semester.academicYearId);
+    if (!cls || (!all(actor) && cls.homeroomId !== actor.userId)) throw new NotFoundError('Rombel tidak ditemukan pada tahun ajaran semester ini.');
+  }
+  return semester;
+}
+
+export function assertMayExport(actor: Actor, input: CreateExportRequest): Promise<void> {
+  assertNamesClass(actor, input.classId);
+  return withTenant(tenant(actor), async (tx) => {
+    await exportable(tx, actor, input);
+  });
+}
+
 /**
  * RKP-02/03: queue a semester rekap file. Managers may export the whole year; a wali kelas only their
  * rombel. The worker builds it (export.requested), so a 900-student file never blocks the API.
  */
 export function requestExport(actor: Actor, auditCtx: AuditContext, target: ExportTarget, input: CreateExportRequest): Promise<ExportJob> {
-  const all = canReadAllRecaps.allows(actor);
-  if (!all && !input.classId) throw new ForbiddenError('Ekspor semua rombel untuk pimpinan sekolah dan operator.');
+  assertNamesClass(actor, input.classId);
   if (!exporterFor(target)) throw new ConflictError(`Ekspor untuk ${target.toUpperCase()} belum tersedia.`, { reason: 'target_unavailable' });
   return withTenant(tenant(actor), async (tx) => {
     // RKP-07: RDM columns are not validated with a madrasah yet; the Absah team opens it per school.
     if (target === 'rdm' && !(await readReleaseFlags(tx))['rdm-export-beta']) {
       throw new ConflictError('Ekspor RDM masih uji coba dan belum dibuka untuk madrasah ini. Hubungi tim Absah.', { reason: 'release_flag_off' });
     }
-    const semester = await findSemester(tx, input.semesterId);
-    if (!semester) throw new NotFoundError('Semester tidak ditemukan.');
-    if (input.classId) {
-      const cls = await findClassOfYear(tx, input.classId, semester.academicYearId);
-      if (!cls || (!all && cls.homeroomId !== actor.userId)) throw new NotFoundError('Rombel tidak ditemukan pada tahun ajaran semester ini.');
-    }
+    const semester = await exportable(tx, actor, input);
     const id = uuidv7();
     await insertJob(tx, {
       id,

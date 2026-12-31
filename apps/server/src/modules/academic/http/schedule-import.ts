@@ -3,10 +3,11 @@ import { Router } from 'express';
 import { auditContext } from '../../../shared/audit';
 import { getActor } from '../../../shared/context';
 import { sendContract } from '../../../shared/http';
-import { idempotent } from '../../../shared/idempotency';
+import { idempotent, replayAllowedBy } from '../../../shared/idempotency';
 import type { ObjectStorage } from '../../../shared/storage';
 import { resolveContext, type Auth } from '../../platform';
 import { commitScheduleImport, createScheduleImport, previewScheduleImport, scheduleTemplate } from '../application/schedule-import';
+import { canManageSchedule } from '../domain/policies';
 
 export function scheduleImportRouter(auth: Auth, storage: ObjectStorage): Router {
   const router = Router();
@@ -24,7 +25,7 @@ export function scheduleImportRouter(auth: Auth, storage: ObjectStorage): Router
       .send(file);
   });
 
-  router.post('/schedule/imports', school, idempotent(), async (req, res) => {
+  router.post('/schedule/imports', school, idempotent({ authorizeReplay: replayAllowedBy(canManageSchedule) }), async (req, res) => {
     sendContract(res, CreateScheduleImportResponse, await createScheduleImport(getActor(req), storage, CreateScheduleImportRequest.parse(req.body)));
   });
 
@@ -33,7 +34,7 @@ export function scheduleImportRouter(auth: Auth, storage: ObjectStorage): Router
     sendContract(res, ScheduleImportPreview, await previewScheduleImport(getActor(req), storage, uploadId));
   });
 
-  router.post('/schedule/imports/:uploadId/commit', school, idempotent(), async (req, res) => {
+  router.post('/schedule/imports/:uploadId/commit', school, idempotent({ authorizeReplay: replayAllowedBy(canManageSchedule) }), async (req, res) => {
     const { uploadId } = UploadIdParam.parse(req.params);
     const { fingerprint } = CommitScheduleImportRequest.parse(req.body);
     const actor = getActor(req);

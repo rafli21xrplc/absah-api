@@ -54,6 +54,9 @@ export type ReplayCheck = (req: Request, kept: unknown) => void | Promise<void>;
 /** For routes whose use case asks only for a role: the same policy, asked again. */
 export const replayAllowedBy = (policy: Policy): ReplayCheck => (req) => authorize(getActor(req), policy);
 
+/** Named exception: the answer is only about the caller, or their right was checked before idempotent(). */
+export const replayToCaller: ReplayCheck = () => undefined;
+
 export interface IdempotencyOptions {
   /** Runs only when a stored answer is about to be replayed. */
   authorizeReplay?: ReplayCheck;

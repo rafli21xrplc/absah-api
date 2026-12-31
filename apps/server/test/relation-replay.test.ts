@@ -116,6 +116,20 @@ describe('a wali kelas who was replaced', () => {
   });
 });
 
+describe('a wali kelas asking for the class files', () => {
+  it('gets no kept export or character report answer after being replaced', async () => {
+    const wali = await person('guru');
+    await setWali(wali.id);
+    const semesterId = await inSchool((tx) => made(tx.insert(schema.semesters).values({ schoolId: w.school, academicYearId: yearId, number: 1, startsOn: '2026-07-01', endsOn: '2026-12-31' }).returning()));
+    const exported = await keep(send(wali, 'post', '/exports', { format: 'xlsx', semesterId, classId }));
+    const report = await keep(send(wali, 'post', '/exports/character-reports', { semesterId, classId }));
+    await expectReplayed([exported, report]);
+    await setWali(w.users.guru);
+    await expectRefusedLikeANewRequest([exported], 404);
+    await expectRefusedLikeANewRequest([report], 403);
+  });
+});
+
 describe('a coach who left the activity', () => {
   it('gets no kept member list', async () => {
     const coach = await person('guru');
