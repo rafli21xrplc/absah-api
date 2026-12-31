@@ -4,10 +4,11 @@ import { withTenant } from '../../../shared/db';
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../../../shared/errors';
 import { isUniqueViolation } from '../../../shared/pg-errors';
 import type { Actor } from '../../../shared/policy';
-import { canDecideCorrections, mayFillSession, mayViewSession } from '../domain/policies';
-import { listSessions, recordsOf, roster } from '../infrastructure/attendance-repo';
+import { canDecideCorrections } from '../domain/policies';
+import { recordsOf, roster } from '../infrastructure/attendance-repo';
 import { decideCorrection, insertCorrections, listCorrections, lockCorrection, type CorrectionRow } from '../infrastructure/correction-repo';
 import { changeMarks } from './marks';
+import { fillableSession } from './sessions';
 
 const scope = (actor: Actor) => ({ schoolId: actor.schoolId, userId: actor.userId });
 const ref = (id: string | null, name: string | null) => (id ? { id, name: name ?? '' } : null);
@@ -29,13 +30,17 @@ export function toCorrection(r: CorrectionRow): Correction {
   };
 }
 
+export const NOT_THE_REQUESTER = 'Koreksi diajukan oleh guru pengampu atau wali kelas.';
+
+export function assertCorrectionDecider(actor: Actor): void {
+  if (!canDecideCorrections.allows(actor)) throw new ForbiddenError('Koreksi diputuskan oleh wakasek atau kepala sekolah.');
+}
+
 /** Whoever may fill the session asks to change students of it once it is locked. */
 export async function requestCorrections(actor: Actor, sessionId: string, input: CreateCorrectionsRequest): Promise<CorrectionList> {
   try {
     return await withTenant(scope(actor), async (tx) => {
-      const [session] = await listSessions(tx, { id: sessionId });
-      if (!session || !mayViewSession(actor, session)) throw new NotFoundError('Sesi tidak ditemukan.');
-      if (!mayFillSession(actor, session)) throw new ForbiddenError('Koreksi diajukan oleh guru pengampu atau wali kelas.');
+      const session = await fillableSession(tx, actor, sessionId, NOT_THE_REQUESTER);
       if (!session.lockedAt) throw new ConflictError('Sesi belum dikunci. Ubah langsung dari layar isi sesi.', { reason: 'not_locked' });
 
       const onRoster = new Set((await roster(tx, session)).map((st) => st.enrollmentId));
@@ -80,7 +85,7 @@ export async function getCorrections(actor: Actor, query: CorrectionListQuery): 
  * the student's day, audits the change, and tells parents again when the student becomes alpa.
  */
 export async function decide(actor: Actor, auditCtx: AuditContext, correctionId: string, input: DecideCorrectionRequest): Promise<Correction> {
-  if (!canDecideCorrections.allows(actor)) throw new ForbiddenError('Koreksi diputuskan oleh wakasek atau kepala sekolah.');
+  assertCorrectionDecider(actor);
   return withTenant(scope(actor), async (tx) => {
     const row = await lockCorrection(tx, correctionId);
     if (!row) throw new NotFoundError('Koreksi tidak ditemukan.');
