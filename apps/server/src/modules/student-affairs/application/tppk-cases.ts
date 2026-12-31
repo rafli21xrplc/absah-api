@@ -14,10 +14,10 @@ import type {
 import type { Tx } from '@absah/db';
 import { uuidv7 } from 'uuidv7';
 import { audit, type AuditContext } from '../../../shared/audit';
+import { assertComplaintRecipient } from '../../../shared/complaint-recipient';
 import { withTenant } from '../../../shared/db';
-import { ConflictError, ForbiddenError, NotFoundError } from '../../../shared/errors';
+import { ConflictError, NotFoundError } from '../../../shared/errors';
 import type { Actor } from '../../../shared/policy';
-import { isMember } from '../infrastructure/tppk-members-repo';
 import {
   caseOfReport,
   eventsOf,
@@ -34,6 +34,11 @@ import {
   type ReportRow,
 } from '../infrastructure/tppk-case-repo';
 
+/** For answers that do not pass through a use case (an idempotent replay): refuses whoever is not a recipient now. */
+export function assertRecipient(actor: Actor): Promise<void> {
+  return withTenant({ schoolId: actor.schoolId, userId: actor.userId }, (tx) => assertComplaintRecipient(tx, actor.userId));
+}
+
 /**
  * KSW-07: the TPPK handles reports as cases. Only members get here (RLS would show a non-member
  * nothing anyway; the explicit check gives a clear 403). Every read and every change writes an
@@ -41,7 +46,7 @@ import {
  */
 function asMember<T>(actor: Actor, auditCtx: AuditContext, fn: (tx: Tx, log: (action: string, entity: { type: string; id?: string }, after?: object) => Promise<void>) => Promise<T>): Promise<T> {
   return withTenant({ schoolId: actor.schoolId, userId: actor.userId }, async (tx) => {
-    if (!(await isMember(tx, actor.userId))) throw new ForbiddenError('Hanya anggota TPPK sekolah ini yang dapat membuka laporan dan kasus.');
+    await assertComplaintRecipient(tx, actor.userId);
     return fn(tx, (action, entity, after) => audit(tx, auditCtx, action, entity, after ? { after } : {}));
   });
 }

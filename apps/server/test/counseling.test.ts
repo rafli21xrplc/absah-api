@@ -1,5 +1,5 @@
 import { schema } from '@absah/db';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { uuidv7 } from 'uuidv7';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { getDb, withTenant } from '../src/shared/db';
@@ -272,5 +272,50 @@ describe('audit (KSW-05)', () => {
     expect(new Set(mine.map((l) => l.action))).toEqual(new Set(['ksw.counseling_recorded', 'ksw.counseling_read', 'ksw.counseling_followup_done']));
     expect(JSON.stringify(logs)).not.toMatch(/Rahasia|keluarga|orang tua minggu depan|Tindak lanjut/);
     expect(mine.find((l) => l.action === 'ksw.counseling_read')?.after).toMatchObject({ count: expect.any(Number) as number });
+  });
+});
+
+describe('a stored answer is replayed only to someone who is still guru BK (KSW-05)', () => {
+  const secret = 'Isi rahasia yang dulu dikirim';
+  let former: { id: string; agent: Agent };
+  const calls: { path: string; body: object; key: string; status: number; first: unknown }[] = [];
+  const send = (c: { path: string; body: object; key: string }) => post(former.agent, c.path, c.body, school, c.key);
+  /** An error answer without the id that differs on every request. */
+  const refused = (res: { body: unknown }) => ({ ...(res.body as object), requestId: undefined });
+
+  beforeAll(async () => {
+    const person = await t.staff('BK Diganti Tugas');
+    await t.member(school, person.id, 'guru_bk');
+    const agent = t.agent();
+    await signIn(agent, person.email).expect(200);
+    former = { id: person.id, agent };
+    const call = async (path: string, body: object, status: number) => {
+      const c = { path, body, key: key(), status };
+      const first = (await send(c).expect(status)).body as unknown;
+      calls.push({ ...c, first });
+      return first;
+    };
+    const n = (await call('/counseling-notes', { enrollmentId: enrollments['ANI KONSELING'], note: secret, followUp: 'planned' }, 201)) as Note;
+    await call(`/counseling-notes/${n.id}/complete`, {}, 200);
+  });
+
+  it('replays the same answer while still guru BK', async () => {
+    for (const c of calls) {
+      const res = await send(c).expect(c.status);
+      expect(res.headers['idempotent-replayed']).toBe('true');
+      expect(res.body).toEqual(c.first);
+    }
+  });
+
+  it('refuses the same requests once they are only a guru, saying nothing about any note', async () => {
+    await getDb().db.update(schema.memberships).set({ role: 'guru' }).where(and(eq(schema.memberships.schoolId, school), eq(schema.memberships.userId, former.id)));
+    // What a guru is told about a note that never existed: a replay must not say more.
+    const unknown = refused(await post(former.agent, `/counseling-notes/${uuidv7()}/complete`, {}).expect(403));
+    for (const c of calls) {
+      const res = await send(c).expect(403);
+      expect(res.headers['idempotent-replayed']).toBeUndefined();
+      expect(refused(res)).toEqual(unknown);
+      expect(JSON.stringify(res.body)).not.toMatch(/rahasia|ANI KONSELING/);
+    }
   });
 });

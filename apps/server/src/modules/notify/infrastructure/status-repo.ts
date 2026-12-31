@@ -1,5 +1,5 @@
 import { schema, type Tx } from '@absah/db';
-import { and, asc, desc, eq, gte, isNull, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, isNull, ne, sql } from 'drizzle-orm';
 import type { NotificationStatus } from '@absah/contracts';
 
 const n = schema.notifications;
@@ -41,12 +41,14 @@ export async function writeStatus(tx: Tx, id: string, status: NotificationStatus
     .where(eq(n.id, id));
 }
 
-/** Today's counts by status (messages created since the school day began). */
-export function countsSince(tx: Tx, since: Date) {
-  return tx.select({ status: n.status, count: sql<number>`count(*)::int` }).from(n).where(gte(n.createdAt, since)).groupBy(n.status);
+const without = (templateCode: string | null) => (templateCode === null ? undefined : ne(n.templateCode, templateCode));
+
+/** Today's counts by status (messages created since the school day began), optionally without one template. */
+export function countsSince(tx: Tx, since: Date, hidden: string | null) {
+  return tx.select({ status: n.status, count: sql<number>`count(*)::int` }).from(n).where(and(gte(n.createdAt, since), without(hidden))).groupBy(n.status);
 }
 
-export function failedSince(tx: Tx, since: Date, limit = 100) {
+export function failedSince(tx: Tx, since: Date, hidden: string | null, limit = 100) {
   return tx
     .select({
       id: n.id,
@@ -61,7 +63,7 @@ export function failedSince(tx: Tx, since: Date, limit = 100) {
     .from(n)
     .leftJoin(schema.enrollments, eq(schema.enrollments.id, n.enrollmentId))
     .leftJoin(schema.students, eq(schema.students.id, schema.enrollments.studentId))
-    .where(and(eq(n.status, 'failed'), gte(n.createdAt, since)))
+    .where(and(eq(n.status, 'failed'), gte(n.createdAt, since), without(hidden)))
     .orderBy(desc(n.createdAt))
     .limit(limit);
 }

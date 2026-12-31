@@ -31,6 +31,9 @@ type Claim =
  * stored, a retry after the lock expires (60 s) runs the handler again. Handlers that must never
  * double-apply also need a natural guard (unique constraint or state check), as membership
  * status changes have.
+ *
+ * A replay never reaches the handler, so checks made inside a use case do not run again. A route
+ * whose answer only some people may read passes authorizeReplay.
  */
 /** The caller an Idempotency-Key belongs to: the signed-in user by default. */
 export type IdempotencyScopeOf = (req: Request) => Scope;
@@ -40,8 +43,13 @@ const userScope: IdempotencyScopeOf = (req) => {
   return { schoolId: ctx.schoolId, userId: ctx.userId };
 };
 
+export interface IdempotencyOptions {
+  /** Runs only when a stored answer is about to be replayed; throw to refuse the caller. */
+  authorizeReplay?: (req: Request) => void | Promise<void>;
+}
+
 /** scopeOf: who owns the keys, e.g. a kiosk device (kioskIdempotencyScope) instead of a user. */
-export function idempotent(scopeOf: IdempotencyScopeOf = userScope): RequestHandler {
+export function idempotent(scopeOf: IdempotencyScopeOf = userScope, options: IdempotencyOptions = {}): RequestHandler {
   return async (req, res, next) => {
     try {
       const raw = req.get(IDEMPOTENCY_KEY_HEADER);
@@ -57,6 +65,7 @@ export function idempotent(scopeOf: IdempotencyScopeOf = userScope): RequestHand
       const claim = await claimKey(scope, parsed.data, requestHash(req));
 
       if (claim.kind === 'replay') {
+        await options.authorizeReplay?.(req);
         res.setHeader(IDEMPOTENT_REPLAYED_HEADER, 'true');
         if (claim.body === null) res.status(claim.status).end();
         else res.status(claim.status).type('application/json').send(claim.body);

@@ -157,3 +157,38 @@ describe('GET /uks/visits and /uks/students', () => {
     await guru.get('/api/v1/uks/students?q=ani').set('X-School-Id', school).expect(403);
   });
 });
+
+describe('a stored answer is replayed only to someone who is still petugas UKS (KSW-08)', () => {
+  const secret = 'Keluhan rahasia yang dulu dikirim';
+  let former: { id: string; agent: Agent };
+  let body: object;
+  let first: unknown;
+  const k = key();
+  /** An error answer without the id that differs on every request. */
+  const refused = (res: { body: unknown }) => ({ ...(res.body as object), requestId: undefined });
+
+  beforeAll(async () => {
+    const person = await t.staff('Petugas UKS Diganti Tugas');
+    await t.member(school, person.id, 'petugas_uks');
+    const agent = t.agent();
+    await signIn(agent, person.email).expect(200);
+    former = { id: person.id, agent };
+    body = { enrollmentId: enrollments['ANI PUSING'], complaint: secret, outcome: 'istirahat' };
+    first = (await record(former.agent, body, school, k).expect(200)).body as unknown;
+  });
+
+  it('replays the same answer while still petugas UKS', async () => {
+    const res = await record(former.agent, body, school, k).expect(200);
+    expect(res.headers['idempotent-replayed']).toBe('true');
+    expect(res.body).toEqual(first);
+  });
+
+  it('refuses the same request once they are only a guru, saying nothing about the visit', async () => {
+    await getDb().db.update(schema.memberships).set({ role: 'guru' }).where(and(eq(schema.memberships.schoolId, school), eq(schema.memberships.userId, former.id)));
+    const fresh = refused(await record(former.agent, body).expect(403));
+    const res = await record(former.agent, body, school, k).expect(403);
+    expect(res.headers['idempotent-replayed']).toBeUndefined();
+    expect(refused(res)).toEqual(fresh);
+    expect(JSON.stringify(res.body)).not.toMatch(/rahasia|ANI PUSING/);
+  });
+});

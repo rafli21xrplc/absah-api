@@ -1,5 +1,6 @@
 import { schema, sensitive, type Tx } from '@absah/db';
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, sql } from 'drizzle-orm';
+import { isActiveSchoolStaff } from '../../../shared/complaint-recipient';
 import type { Preference } from '../domain/preferences';
 
 const n = schema.notifications;
@@ -93,10 +94,13 @@ export function mbgCurrentCounts(tx: Tx, date: string) {
     .orderBy(asc(c.grade), asc(c.name));
 }
 
-/** The school's TPPK members with a WhatsApp number (view tppk.member_contacts: TPPK members only). */
+/** The school's ACTIVE TPPK members with a WhatsApp number (view tppk.member_contacts: TPPK members only). */
 export async function tppkContacts(tx: Tx): Promise<{ userId: string; phone: string }[]> {
   const res = await tx.execute<{ user_id: string; phone_number: string }>(
-    sql`select user_id, phone_number from tppk.member_contacts where phone_number is not null order by user_id`,
+    sql`select c.user_id, c.phone_number from tppk.member_contacts c
+         where c.phone_number is not null
+           and ${isActiveSchoolStaff(sql`c.user_id`)}
+         order by c.user_id`,
   );
   return res.rows.map((r) => ({ userId: r.user_id, phone: r.phone_number }));
 }

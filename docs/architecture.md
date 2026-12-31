@@ -15,7 +15,7 @@ Dokumen ini adalah acuan teknis untuk membangun Absah setelah pembaruan fitur da
 | Variasi sekolah | Satu perilaku untuk semua | **Profil jenjang** (SD/MI, SMP/MTs, SMA/MA, SMK/MAK) + lapis madrasah, diterjemahkan ke feature flag dan pengaturan bawaan |
 | Unit sesi | Sesi per jam per rombel | Sesi milik rombel **atau** kelompok belajar; mode `per_period`, `daily`, `activity`, `pkl` |
 | Integrasi pemerintah | Dapodik, e-Rapor | + EMIS (import), RDM (ekspor), angka hadir MBG |
-| Data sangat sensitif | Catatan BK | + laporan TPPK (skema terisolasi), foto penjemput, lokasi PKL |
+| Data sangat sensitif | Catatan BK | + laporan pengaduan (skema `tppk`, terisolasi), foto penjemput, lokasi PKL |
 
 **Prinsip yang tidak berubah**
 
@@ -38,7 +38,7 @@ Dokumen ini adalah acuan teknis untuk membangun Absah setelah pembaruan fitur da
 | Antrean job | pg-boss di Postgres yang sama | Tanpa Redis; outbox transaksional |
 | Auth | Better Auth | Sesi cookie, 2FA admin, OTP WhatsApp untuk orang tua |
 | Penyimpanan berkas | Cloudflare R2, bucket privat, location hint `apac` | Unggah dan unduh hanya lewat URL presigned berumur pendek |
-| Edge | Cloudflare DNS, WAF, rate limiting | Batas khusus untuk `/api/auth/*`, endpoint kios, dan kanal lapor TPPK |
+| Edge | Cloudflare DNS, WAF, rate limiting | Batas khusus untuk `/api/auth/*`, endpoint kios, dan kanal pengaduan |
 
 &#91;embedded content: Topologi runtime Absah\]
 
@@ -103,7 +103,7 @@ pkl/
 | `notify` | NTF: template, pengiriman, preferensi | – (dipanggil lewat outbox) |
 | `portal` | ORT: tautan aksi, buku penghubung | academic, leave |
 | `report` | RKP: rekap, ekspor, MBG | attendance, academic |
-| `student-affairs` | KSW: poin, peringatan, BK, TPPK, UKS | attendance |
+| `student-affairs` | KSW: poin, peringatan, BK, pengaduan, UKS | attendance |
 | `activity` | KEG: kegiatan, 7 KAIH, ibadah, hafalan, rapor karakter | attendance, student-affairs |
 | `pkl` | PKL: penempatan, presensi, jurnal, penilaian, tracer | attendance, academic |
 | `teacher` | GRU: presensi dan izin guru, pengganti | attendance |
@@ -224,8 +224,8 @@ Semua tabel tenant punya kolom `school_id uuid not null`, indeks yang diawali `s
 | RKP | `mbg_daily_counts` | Per rombel per hari: `enrolled`, `present_at_cutoff`, `forecast_h3`, `sent_at` |
 | RKP | `export_jobs` | Ekspor e-Rapor/RDM/Excel: status, `file_key`, parameter |
 | KSW | `uks_visits` | Keluhan, tindakan, `outcome` (`kembali_kelas`, `istirahat`, `dipulangkan`), petugas |
-| KSW | `tppk.reports` | Laporan kekerasan: kategori, kronologi terenkripsi, `is_anonymous`, `reporter_user_id` (null bila anonim), `tracking_code_hash` |
-| KSW | `tppk.cases`, `tppk.case_events`, `tppk.members` | Penanganan kasus, langkah, dan anggota TPPK sekolah |
+| KSW | `tppk.reports` | Laporan pengaduan: kategori, kronologi terenkripsi, `is_anonymous`, `reporter_user_id` (null bila anonim), `tracking_code_hash` |
+| KSW | `tppk.cases`, `tppk.case_events`, `tppk.members` | Penanganan kasus, langkah, dan penerima pengaduan sekolah |
 | KEG | `activities` | Ekskul, upacara, ibadah: jenis, pembina, jadwal, peserta (`activity_members`) |
 | KEG | `habit_entries` | Jurnal kebiasaan: `enrollment_id`, `school_date`, `habit` (7 KAIH atau ibadah), `value`, `filled_by` |
 | KEG | `memorization_logs` | Setoran hafalan: surah/juz, ayat awal-akhir, nilai, penyimak |
@@ -245,7 +245,7 @@ create policy tenant_isolation on attendance_records
   using (school_id = current_setting('app.school_id')::uuid)
   with check (school_id = current_setting('app.school_id')::uuid);
 
--- TPPK: skema terpisah, hanya anggota TPPK sekolah itu
+-- Pengaduan: skema terpisah, hanya penerima pengaduan sekolah itu
 create policy tppk_members_only on tppk.cases
   using (
     school_id = current_setting('app.school_id')::uuid
@@ -257,7 +257,7 @@ create policy tppk_members_only on tppk.cases
 
 - `withTenant` men-set `app.school_id` dan `app.user_id` dengan `set_config(..., true)` di awal transaksi, aman untuk pooler Neon mode transaksi.
 - Role database aplikasi tidak punya `BYPASSRLS`. Hanya job migrasi dan ETL yang memakai role terpisah.
-- Kolom terenkripsi di level aplikasi (AES-256-GCM, kunci per lingkungan): kronologi TPPK, catatan BK, catatan UKS, nomor HP penjemput.
+- Kolom terenkripsi di level aplikasi (AES-256-GCM, kunci per lingkungan): kronologi pengaduan, catatan BK, catatan UKS, nomor HP penjemput.
 - Foto penjemput dan lampiran PKL disimpan di R2 dengan kunci `schools/{school_id}/{modul}/{uuid}`; hanya diakses lewat URL presigned 5 menit.
 - Lokasi PKL disimpan sebagai jarak ke DUDI dan titik dibulatkan ke 4 desimal (sekitar 11 m), cukup untuk verifikasi tanpa menyimpan jejak presisi.
 
@@ -304,12 +304,14 @@ Semua alur di bawah berakhir di tabel `attendance_records` atau tabel modulnya s
 3. Job `rkp.mbg-forecast` setiap hari menghitung prakiraan H-3: jumlah siswa aktif dikurangi izin yang sudah disetujui dan kegiatan luar sekolah terjadwal, lalu mengirimnya ke PIC.
 4. Angka yang dikirim tidak berubah setelah terkirim; koreksi dicatat sebagai baris baru supaya ada jejak.
 
-### Lapor kekerasan ke TPPK (`student.tppk`)
+### Pengaduan (`student.tppk`)
 
-1. Siswa, orang tua, atau guru membuka formulir lapor dari portal atau dari QR di poster sekolah. Pelapor memilih anonim atau tidak.
+Dasar hukum: Permendikdasmen 6/2026 tentang Budaya Sekolah Aman dan Nyaman, yang mencabut Permendikbudristek 46/2023; tim TPPK berakhir masa tugasnya. Bagian ini bukan pernyataan kepatuhan dan belum ditinjau ahli hukum. Pengenal internal (rute `/tppk/*`, skema `tppk`, capability `student.tppk`, nama event dan template) tidak diganti. Klasifikasi jalur, rujukan ke Kelompok Kerja (Pokja), dan pemulihan belum dibangun.
+
+1. Siswa, orang tua, atau guru membuka formulir pengaduan dari QR di poster sekolah. Pelapor memilih anonim atau tidak.
 2. Laporan anonim mendapat kode lacak; server hanya menyimpan hash kode itu. Pelapor bisa memantau status dengan kode tersebut.
-3. Laporan masuk `tppk.reports` dan langsung memberi tahu anggota TPPK, **tidak** kepala sekolah atau wali kelas secara otomatis, untuk melindungi pelapor bila terlapor adalah staf.
-4. Anggota TPPK membuat kasus, mencatat langkah, dan menutupnya. Setiap akses tercatat di audit log.
+3. Laporan masuk `tppk.reports` dan langsung memberi tahu penerima pengaduan (guru yang ditunjuk), **tidak** kepala sekolah atau wali kelas secara otomatis, untuk melindungi pelapor bila terlapor adalah staf.
+4. Penerima pengaduan membuat kasus, mencatat langkah, dan menutupnya. Setiap akses tercatat di audit log.
 
 ### UKS, kegiatan, dan jurnal kebiasaan
 
@@ -345,7 +347,7 @@ Semua alur di bawah berakhir di tabel `attendance_records` atau tabel modulnya s
 | RKP | `GET /mbg/daily?date=`, `PUT /mbg/settings` | `mbg.enabled` | admin, PIC MBG |
 | RKP | `POST /exports/rdm` | `report.target=rdm` | operator |
 | KSW | `POST /tppk/reports` (publik, rate limited), `GET /tppk/reports/track/{code}` | `student.tppk` | siapa pun |
-| KSW | `GET\|POST /tppk/cases`, `POST /tppk/cases/{id}/events` | `student.tppk` | anggota TPPK |
+| KSW | `GET\|POST /tppk/cases`, `POST /tppk/cases/{id}/events` | `student.tppk` | penerima pengaduan |
 | KSW | `POST /uks/visits` | `student.uks` | petugas UKS |
 | KSW | `GET\|POST /point-rules`, `PUT /point-rules/{id}` | `student.points` | baca: admin, kepsek, wakasek, wali kelas, guru; tulis: admin, wakasek |
 | KSW | `POST /point-entries`, `POST /point-entries/evidence` | `student.points` | admin, wakasek, wali kelas, guru |
@@ -432,7 +434,7 @@ Nama event berbentuk `<modul>.<kejadian>`. Payload hanya memuat ID dan data mini
 | `gate.unlisted_pickup` | GRB | NTF (minta persetujuan orang tua) |
 | `gate.visitor_arrived` | GRB | NTF (push ke guru yang dituju) |
 | `uks.sent_home` | KSW | PRS (status sakit), NTF (orang tua) |
-| `tppk.report_received` | KSW | NTF (anggota TPPK saja) |
+| `tppk.report_received` | KSW | NTF (penerima pengaduan saja) |
 | `pkl.checkin_recorded` | PKL | NTF (pembimbing industri, ringkasan harian) |
 | `pkl.day_confirmed` | PKL | PRS (tulis `attendance_records`) |
 | `thread.message_posted` | ORT | NTF (penerima, hormati jam layanan) |
@@ -460,13 +462,13 @@ Absah memproses data anak, sehingga acuan utamanya adalah UU 27/2022 tentang Pel
 | Peran | Cakupan | Catatan v2 |
 | --- | --- | --- |
 | Admin sekolah, operator | Seluruh workspace | Mengatur profil jenjang dan capability |
-| Kepala sekolah, wakasek | Baca seluruh workspace | Tidak otomatis melihat kasus TPPK |
+| Kepala sekolah, wakasek | Baca seluruh workspace | Tidak otomatis melihat kasus pengaduan |
 | Wali kelas | Rombelnya | + menyetujui penjemput, membaca buku penghubung rombelnya |
 | Guru mapel | Sesi dan kelompok yang ia ajar | + menulis jurnal mengajar |
 | Piket, petugas kios | Gerbang hari ini | + check-out penjemput, buku tamu |
 | Petugas UKS | Kunjungan UKS | Peran baru |
 | Guru BK | Catatan BK sekolahnya (bersama admin) | Peran baru; wali kelas dan guru lain tidak membaca |
-| Anggota TPPK | Laporan dan kasus TPPK sekolahnya | Peran baru, ditunjuk admin; minimal 3 orang |
+| Penerima pengaduan | Laporan dan kasus pengaduan sekolahnya | Peran baru, ditunjuk admin dari staf sekolah; minimal 1 orang, disarankan 2 |
 | Pembina kegiatan, guru tahfidz | Kegiatannya | Peran baru |
 | Humas/kaprog, guru pembimbing PKL | Penempatan PKL | Peran baru |
 | Pembimbing industri | Siswa PKL di tempatnya, selama periode PKL | Akun ringan lewat OTP WhatsApp, kedaluwarsa otomatis |
@@ -476,7 +478,7 @@ Peran disimpan per sekolah dan per tahun ajaran, jadi wali kelas tahun lalu tida
 
 ### Kontrol untuk fitur sensitif v2
 
-- **TPPK:** skema `tppk` terpisah, RLS anggota saja, kronologi terenkripsi, setiap baca dan ubah tercatat. Pelapor anonim tidak disimpan identitasnya, termasuk alamat IP (hanya dipakai rate limiter di Cloudflare, tidak masuk log aplikasi). Akses dukungan Absah (PLT-10) **tidak** mencakup skema TPPK.
+- **Pengaduan:** skema `tppk` terpisah, RLS anggota saja, kronologi terenkripsi, setiap baca dan ubah tercatat. Pelapor anonim tidak disimpan identitasnya, termasuk alamat IP (hanya dipakai rate limiter di Cloudflare, tidak masuk log aplikasi). Akses dukungan Absah (PLT-10) **tidak** mencakup skema `tppk`.
 - **Foto penjemput dan tamu:** hanya terlihat oleh wali kelas, piket, dan admin; dihapus otomatis 30 hari setelah penjemput dinonaktifkan atau tamu keluar.
 - **Lokasi PKL:** hanya diambil saat siswa menekan check-in, tidak ada pelacakan latar belakang. Pembimbing industri melihat status, bukan koordinat.
 - **Buku penghubung:** pesan bisa ditarik pengirim dalam 15 menit; setelah itu tidak bisa dihapus, dan pesan yang ditarik tetap tercatat untuk admin bila ada sengketa. Jam layanan menahan notifikasi di luar jam, bukan menahan pesannya.
@@ -488,7 +490,7 @@ Peran disimpan per sekolah dan per tahun ajaran, jadi wali kelas tahun lalu tida
 | --- | --- |
 | Presensi, rekap, jurnal mengajar | Selama berlangganan + 5 tahun, atau dihapus atas permintaan sekolah |
 | Check-in PKL (lokasi) | Sampai nilai PKL final + 1 tahun |
-| Laporan dan kasus TPPK | Bawaan 5 tahun setelah kasus ditutup; bisa diubah sekolah |
+| Laporan dan kasus pengaduan | Bawaan 5 tahun setelah kasus ditutup; bisa diubah sekolah |
 | Pesan buku penghubung | 2 tahun ajaran |
 | Log aplikasi | 30 hari; audit log 2 tahun |
 
@@ -506,7 +508,7 @@ Angka retensi di atas adalah usulan awal dan perlu ditinjau penasihat hukum sebe
 | Lapis | Alat | Yang wajib diuji |
 | --- | --- | --- |
 | Unit domain | Vitest | Aturan murni: prioritas sumber status, prorata billing, resolusi capability (8 kombinasi jenjang × madrasah), geofence dan jam kerja PKL, hitung MBG |
-| Integrasi DB | Vitest + Postgres di Docker (atau branch Neon per PR) | Repository, migrasi, **uji RLS**: query dengan `app.school_id` sekolah A tidak pernah mengembalikan baris sekolah B; non-anggota TPPK mendapat 0 baris |
+| Integrasi DB | Vitest + Postgres di Docker (atau branch Neon per PR) | Repository, migrasi, **uji RLS**: query dengan `app.school_id` sekolah A tidak pernah mengembalikan baris sekolah B; bukan penerima pengaduan mendapat 0 baris |
 | API | Supertest terhadap `http.ts` | Setiap endpoint: validasi contract, peran, capability mati → `CAPABILITY_DISABLED`, idempotensi (request sama dua kali = satu efek) |
 | Job | Vitest dengan pg-boss nyata | Jadwal dan zona waktu sekolah, retry, outbox tidak hilang saat worker mati di tengah |
 | Arsitektur | dependency-cruiser | Tidak ada impor lintas `domain/` atau `infrastructure/` modul lain; `domain/` bebas I/O |
@@ -520,7 +522,7 @@ Angka retensi di atas adalah usulan awal dan perlu ditinjau penasihat hukum sebe
 - **SMA:** siswa di kelompok mapel pilihan → rekap kembali ke rombel asal → ekspor e-Rapor.
 - **SMK:** check-in PKL di dalam radius → konfirmasi pembimbing industri → masuk rekap; check-in di luar radius → antrean guru pembimbing.
 - **MA:** import EMIS → sesi ibadah berjamaah → setoran hafalan → ekspor RDM.
-- **Semua:** laporan TPPK anonim → hanya anggota TPPK yang menerima → kode lacak menampilkan status.
+- **Semua:** pengaduan anonim → hanya penerima pengaduan yang menerima → kode lacak menampilkan status.
 
 **Gerbang CI** (setiap PR ke `main`)
 
@@ -542,7 +544,7 @@ Fase 0–4 adalah MVP untuk pilot SMA Absah Uji 1 (36 rombel, 900 siswa): uji pa
 | 3. Gerbang, notifikasi, portal | Kartu QR dinamis, kios offline, piket, WhatsApp, tautan aksi, PWA siswa | 900 scan dalam 20 menit tanpa duplikat; kios offline 1 jam lalu sinkron tanpa kehilangan data |
 | 4. Rekap dan billing | Rekap S/I/A, ekspor e-Rapor dan Excel, **jumlah hadir MBG (RKP-08)**, billing workspace prorata | Ekspor diterima e-Rapor sekolah pilot; tagihan contoh cocok dengan hitungan manual |
 | Pilot | Uji paralel X-1, lalu go-live 36 rombel | Sesi terisi tepat waktu ≥ 95% selama 2 minggu; tidak ada insiden data lintas sekolah |
-| P1a semua jenjang | Jurnal mengajar, buku tamu, UKS, TPPK, sesi kegiatan, prakiraan MBG, buku penghubung | Alur emas "Semua" lulus E2E |
+| P1a semua jenjang | Jurnal mengajar, buku tamu, UKS, pengaduan, sesi kegiatan, prakiraan MBG, buku penghubung | Alur emas "Semua" lulus E2E |
 | P1b SD dan SMP | Penjemput resmi, check-out, jurnal 7 KAIH | Alur emas SD dan SMP lulus |
 | P1c SMA dan madrasah | Kelompok mapel pilihan, jurusan, import EMIS, ekspor RDM, ibadah dan hafalan | Alur emas SMA dan MA lulus; format RDM divalidasi madrasah mitra; jurusan siap sebelum TA 2027/2028 |
 | P1d SMK | Penempatan, presensi, jurnal PKL | Alur emas SMK lulus dengan minimal satu DUDI nyata |

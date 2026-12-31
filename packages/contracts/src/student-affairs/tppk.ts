@@ -1,12 +1,13 @@
 import { z } from 'zod';
+import { STAFF_ROLES } from '../platform/roles';
 
 /**
- * TPPK (KSW-06/07, behind student.tppk): reports of violence to the school's Tim Pencegahan dan
- * Penanganan Kekerasan. Only TPPK members read reports and cases (RLS on the tppk schema); not the
+ * TPPK (KSW-06/07, behind student.tppk): reports of violence to the school's penerima pengaduan
+ * (appointed staff). Only TPPK members read reports and cases (RLS on the tppk schema); not the
  * admin, not the kepsek, not Absah support.
  */
 
-/** Forms of violence named in Permendikbudristek 46/2023, plus "lainnya". */
+/** What the reporter picks: a helping label, not a legal classification. The values started from Permendikbudristek 46/2023 (revoked by Permendikdasmen 6/2026) and are kept so existing reports stay readable. */
 export const TPPK_REPORT_CATEGORIES = ['fisik', 'psikis', 'perundungan', 'seksual', 'diskriminasi', 'kebijakan', 'lainnya'] as const;
 export const TppkReportCategory = z.enum(TPPK_REPORT_CATEGORIES).meta({ id: 'TppkReportCategory' });
 export type TppkReportCategory = z.infer<typeof TppkReportCategory>;
@@ -28,16 +29,21 @@ export const TPPK_EVENT_KINDS = ['catatan', 'langkah', 'ditutup', 'dibuka_kembal
 export const TppkEventKind = z.enum(TPPK_EVENT_KINDS).meta({ id: 'TppkEventKind' });
 export type TppkEventKind = z.infer<typeof TppkEventKind>;
 
-/** The team should have at least this many members; fewer is allowed but warned about. */
-export const TPPK_MIN_MEMBERS = 3;
+/** One person must be able to read complaints; two is advised so there is a substitute. The regulation gives no number. */
+export const TPPK_MIN_MEMBERS = 1;
+
+/** Who can be a recipient: school staff. An industry supervisor is not school staff. */
+export const TPPK_RECIPIENT_ROLES = STAFF_ROLES.filter((r) => r !== 'pembimbing_industri');
 
 export const TppkMember = z
   .object({
     userId: z.uuid(),
     name: z.string(),
     appointedAt: z.iso.datetime({ offset: true }),
-    /** Has a WhatsApp number, so new reports reach them (until staff push arrives with NTF-06). */
+    /** Active and has a WhatsApp number, so new reports reach them (until staff push arrives with NTF-06). */
     canBeNotified: z.boolean(),
+    /** Still active school staff here. Only active recipients count towards the minimum and get messages. */
+    active: z.boolean().default(true),
   })
   .meta({ id: 'TppkMember' });
 export type TppkMember = z.infer<typeof TppkMember>;

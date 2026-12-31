@@ -1,4 +1,5 @@
 import { decrypt } from '@absah/db';
+import { isComplaintRecipient } from '../../../shared/complaint-recipient';
 import { withTenant } from '../../../shared/db';
 import type { ObjectStorage } from '../../../shared/storage';
 import { csvLine, CSV_BOM } from '../domain/csv';
@@ -14,6 +15,8 @@ export interface WorkspaceZip {
   /** Encrypted cells that could not be decrypted (written as a marker, counted in README.txt). */
   undecryptable: number;
   skippedFiles: number;
+  /** Whether complaint data is really in this file (the requester may have stopped being a recipient since asking). */
+  includeTppk: boolean;
 }
 
 export const UNDECRYPTABLE = '[gagal didekripsi]';
@@ -34,15 +37,16 @@ export async function buildWorkspaceZip(input: { schoolId: string; requestedBy: 
   const fileList: string[][] = [];
   const fileBuffers: { name: string; data: Buffer }[] = [];
 
+  let includeTppk = false;
   await withTenant({ schoolId: input.schoolId, userId: input.requestedBy }, async (tx) => {
-    // The tppk schema is read only when it was agreed at request time AND there is a requester to apply RLS for.
-    const includeTppk = input.includeTppk && input.requestedBy !== null;
+    // The tppk schema is read only when it was agreed at request time AND the requester is still a recipient now.
+    includeTppk = input.includeTppk && input.requestedBy !== null && (await isComplaintRecipient(tx, input.requestedBy));
     for (const ref of await tenantTables(tx)) {
       if (!isExportedTable(ref.schema, ref.table, includeTppk)) continue;
       const columns = (await columnsOf(tx, ref)).filter((c) => !omitColumn(c));
       let csv = CSV_BOM + csvLine(columns);
       let count = 0;
-      for await (const batch of rowsOf(tx, ref, columns)) {
+      for await (const batch of rowsOf(tx, ref, columns, includeTppk)) {
         for (const row of batch) {
           csv += csvLine(
             columns.map((c) => {
@@ -85,8 +89,8 @@ export async function buildWorkspaceZip(input: { schoolId: string; requestedBy: 
 
   for (const f of fileBuffers) zip.add(f.name, f.data, now);
   if (input.includeFiles) zip.add('berkas/_daftar.csv', Buffer.from(CSV_BOM + csvLine(['tabel', 'kolom', 'id_baris', 'berkas', 'keterangan']) + fileList.map((l) => csvLine(l)).join(''), 'utf8'), now);
-  zip.add('README.txt', Buffer.from(readme({ now, tables, rows, files: fileBuffers.length, skippedFiles, undecryptable, includeFiles: input.includeFiles, includeTppk: input.includeTppk && input.requestedBy !== null }), 'utf8'), now);
-  return { zip: zip.finish(), tables, files: fileBuffers.length, rows, undecryptable, skippedFiles };
+  zip.add('README.txt', Buffer.from(readme({ now, tables, rows, files: fileBuffers.length, skippedFiles, undecryptable, includeFiles: input.includeFiles, includeTppk }), 'utf8'), now);
+  return { zip: zip.finish(), tables, files: fileBuffers.length, rows, undecryptable, skippedFiles, includeTppk };
 }
 
 function readme(r: { now: Date; tables: number; rows: number; files: number; skippedFiles: number; undecryptable: number; includeFiles: boolean; includeTppk: boolean }): string {
@@ -101,7 +105,9 @@ function readme(r: { now: Date; tables: number; rows: number; files: number; ski
     '- Kolom yang dienkripsi di Absah (nomor telepon, catatan, dan sejenisnya) ditulis apa adanya setelah didekripsi.',
     '- Kolom hash dan rahasia (indeks pencarian, hash IP, kunci) tidak ikut.',
     '- Data dibaca dengan hak orang yang memintanya: catatan BK mengikuti hak baca peran itu.',
-    r.includeTppk ? '- Skema TPPK (tabel/tppk/) ikut karena peminta adalah anggota tim TPPK.' : '- Skema TPPK tidak ikut: hanya anggota tim TPPK yang boleh membacanya dan memintanya.',
+    r.includeTppk ? '- Data pengaduan (skema tppk, tabel/tppk/) ikut karena peminta adalah penerima pengaduan.' : '- Data pengaduan (skema tppk) tidak ikut: hanya penerima pengaduan yang boleh membacanya dan memintanya.',
+    '- Jejak audit pengaduan tidak ikut, kecuali perubahan susunan penerima.',
+    r.includeTppk ? '' : '- Pesan pemberitahuan laporan pengaduan tidak ikut.',
     r.undecryptable ? `- ${r.undecryptable} sel terenkripsi tidak bisa didekripsi dan ditulis sebagai "${UNDECRYPTABLE}".` : '',
     '- Tabel yang berisi rahasia sistem (kunci, antrean, undangan) tidak ikut.',
     '',

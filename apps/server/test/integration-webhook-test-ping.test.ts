@@ -117,7 +117,7 @@ describe('Webhook test ping (PLT-09)', () => {
   });
 
   it('is audited with the host only, never the path or the secret', async () => {
-    const rows = await getDb().db.execute<{ after: string | null }>(sql`select after::text as after from audit_logs where school_id = ${school} and action = 'integration.webhook_tested'`);
+    const rows = await getDb().db.execute<{ after: string | null }>(sql`select after::text as after from audit_logs where school_id = ${school} and action = 'integration.webhook_tested' order by created_at, id`);
     expect(rows.rows.length).toBeGreaterThan(0);
     expect(rows.rows[0]?.after).toContain('tes.example');
     expect(JSON.stringify(rows.rows)).not.toMatch(/RAHASIA|whsec_/);

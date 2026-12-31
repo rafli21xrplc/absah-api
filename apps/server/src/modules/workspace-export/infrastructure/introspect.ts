@@ -1,5 +1,6 @@
 import type { Tx } from '@absah/db';
 import { sql } from 'drizzle-orm';
+import { COMPLAINT_REPORT_TEMPLATE } from '../../../shared/complaint-recipient';
 
 export interface TableRef {
   schema: string;
@@ -29,11 +30,24 @@ export async function columnsOf(tx: Tx, ref: TableRef): Promise<string[]> {
 
 const quote = (identifier: string) => `"${identifier.replaceAll('"', '""')}"`;
 
-/** All rows of a table in batches through a cursor, so a large table never sits in memory twice. Identifiers come from the catalog. */
-export async function* rowsOf(tx: Tx, ref: TableRef, columns: string[], batch = 2000): AsyncGenerator<Record<string, unknown>[]> {
+/**
+ * Rows left out of a table, as a fixed SQL condition on the rows to keep. The complaint audit trail says who opened and
+ * handled what, and older report_filed rows name the reporter; admins who are not recipients take this file along. Only the
+ * record of who was made a recipient goes with it. Report messages go only into an export that holds complaint data.
+ */
+function rowsKept({ schema, table }: TableRef, includesComplaints: boolean): string | undefined {
+  if (schema !== 'public') return undefined;
+  if (table === 'audit_logs') return `action not like 'tppk.%' or action = 'tppk.members_changed'`;
+  if (table === 'notifications' && !includesComplaints) return `template_code <> '${COMPLAINT_REPORT_TEMPLATE}'`;
+  return undefined;
+}
+
+/** All rows of a table in batches through a cursor, so a large table never sits in memory twice. Identifiers come from the catalog, the condition from the code. */
+export async function* rowsOf(tx: Tx, ref: TableRef, columns: string[], includesComplaints: boolean, batch = 2000): AsyncGenerator<Record<string, unknown>[]> {
   const cursor = `export_${Math.random().toString(36).slice(2, 10)}`;
   const list = columns.map(quote).join(', ');
-  await tx.execute(sql.raw(`declare ${cursor} no scroll cursor for select ${list} from ${quote(ref.schema)}.${quote(ref.table)}`));
+  const where = rowsKept(ref, includesComplaints);
+  await tx.execute(sql.raw(`declare ${cursor} no scroll cursor for select ${list} from ${quote(ref.schema)}.${quote(ref.table)}${where ? ` where ${where}` : ''}`));
   try {
     for (;;) {
       const res = await tx.execute<Record<string, unknown>>(sql.raw(`fetch ${batch} from ${cursor}`));

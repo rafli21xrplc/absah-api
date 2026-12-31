@@ -11,7 +11,8 @@ import { activeStudent, findVisit, insertVisit, searchStudents, visitsOfDay, typ
 
 const scope = (actor: Actor) => ({ schoolId: actor.schoolId, userId: actor.userId });
 
-function authorize(actor: Actor): void {
+/** Who may record and read visits. Also asked before a stored answer is replayed (idempotent), which never reaches the use case. */
+export function assertUksStaff(actor: Actor): void {
   if (!canUseUks.allows(actor)) throw new ForbiddenError('UKS dicatat oleh petugas UKS.');
 }
 
@@ -30,7 +31,7 @@ function view(r: VisitRow): UksVisit {
 }
 
 export function findStudents(actor: Actor, text: string): Promise<UksStudentList> {
-  authorize(actor);
+  assertUksStaff(actor);
   return withTenant(scope(actor), async (tx) => ({ items: await searchStudents(tx, text) }));
 }
 
@@ -40,7 +41,7 @@ export function findStudents(actor: Actor, text: string): Promise<UksStudentList
  * the outcome, never the notes.
  */
 export function recordVisit(actor: Actor, auditCtx: AuditContext, timezone: string, input: CreateUksVisitRequest): Promise<UksVisit> {
-  authorize(actor);
+  assertUksStaff(actor);
   return withTenant(scope(actor), async (tx) => {
     if (!(await activeStudent(tx, input.enrollmentId))) throw new NotFoundError('Siswa tidak ditemukan.');
     const id = uuidv7();
@@ -63,7 +64,7 @@ export function recordVisit(actor: Actor, auditCtx: AuditContext, timezone: stri
 }
 
 export function listVisits(actor: Actor, timezone: string, date: string | undefined): Promise<UksVisitList> {
-  authorize(actor);
+  assertUksStaff(actor);
   const day = date ?? schoolDate(timezone);
   return withTenant(scope(actor), async (tx) => ({ schoolDate: day, items: (await visitsOfDay(tx, day)).map(view) }));
 }

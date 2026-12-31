@@ -11,8 +11,8 @@ import { activeStaff, addMembers, listMembers, removeMembers } from '../infrastr
 const scope = (actor: Actor) => ({ schoolId: actor.schoolId, userId: actor.userId });
 
 async function team(tx: Tx): Promise<TppkMemberList> {
-  const items = (await listMembers(tx)).map((r) => ({ userId: r.userId, name: r.name, appointedAt: r.appointedAt.toISOString(), canBeNotified: r.canBeNotified }));
-  return { items, minimum: TPPK_MIN_MEMBERS, belowMinimum: items.length < TPPK_MIN_MEMBERS };
+  const items = (await listMembers(tx)).map((r) => ({ userId: r.userId, name: r.name, appointedAt: r.appointedAt.toISOString(), canBeNotified: r.active && r.hasPhone, active: r.active }));
+  return { items, minimum: TPPK_MIN_MEMBERS, belowMinimum: items.filter((i) => i.active).length < TPPK_MIN_MEMBERS };
 }
 
 export function getTeam(actor: Actor): Promise<TppkMemberList> {
@@ -20,17 +20,21 @@ export function getTeam(actor: Actor): Promise<TppkMemberList> {
   return withTenant(scope(actor), team);
 }
 
+export function assertAppointer(actor: Actor): void {
+  if (!canAppointTppk.allows(actor)) throw new ForbiddenError('Penerima pengaduan ditunjuk oleh admin sekolah.');
+}
+
 /**
- * Replaces the team. Members must be active staff of the school. Fewer than three is allowed
- * (a school may be forming its team) and reported as belowMinimum. The change is audited and
+ * Replaces the team. Members must be active school staff. An empty team is allowed (a school may
+ * be forming it) and reported as belowMinimum. The change is audited and
  * tppk.members_changed tells the whole team, so an admin cannot quietly appoint themself.
  */
 export function setTeam(actor: Actor, auditCtx: AuditContext, input: SetTppkMembersRequest): Promise<TppkMemberList> {
-  if (!canAppointTppk.allows(actor)) throw new ForbiddenError('Anggota TPPK ditunjuk oleh admin sekolah.');
+  assertAppointer(actor);
   return withTenant(scope(actor), async (tx) => {
     const staff = await activeStaff(tx, input.userIds);
     const unknown = input.userIds.filter((id) => !staff.has(id));
-    if (unknown.length > 0) throw new ValidationError({ userIds: unknown }, 'Anggota TPPK harus staf aktif sekolah ini.');
+    if (unknown.length > 0) throw new ValidationError({ userIds: unknown }, 'Penerima pengaduan harus staf aktif sekolah ini.');
 
     const current = new Set((await listMembers(tx)).map((r) => r.userId));
     const wanted = new Set(input.userIds);

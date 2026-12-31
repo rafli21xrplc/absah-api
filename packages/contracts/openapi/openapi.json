@@ -11747,6 +11747,10 @@
           },
           "canBeNotified": {
             "type": "boolean"
+          },
+          "active": {
+            "type": "boolean",
+            "default": true
           }
         },
         "required": [
@@ -34859,7 +34863,7 @@
           "student-affairs"
         ],
         "summary": "The TPPK team of the school (any staff member)",
-        "description": "Behind student.tppk (404 CAPABILITY_DISABLED otherwise). Reports and cases are readable only by TPPK members (RLS), never by the admin or kepsek through their role. belowMinimum is true with fewer than 3 members.",
+        "description": "Behind student.tppk (404 CAPABILITY_DISABLED otherwise). Reports and cases are readable only by TPPK members (RLS), never by the admin or kepsek through their role. belowMinimum is true with no active member (minimum 1).",
         "security": [
           {
             "session": []

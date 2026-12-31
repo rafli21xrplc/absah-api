@@ -75,7 +75,7 @@ describe('who may open reports and cases (KSW-07)', () => {
   it('refuses admin, kepsek and a guru who is not on the team', async () => {
     for (const agent of [admin, kepsek, guru]) {
       const res = await get(agent, '/tppk/reports').expect(403);
-      expect((res.body as { message: string }).message).toContain('anggota TPPK');
+      expect((res.body as { message: string }).message).toBe('Hanya penerima pengaduan sekolah ini yang dapat membuka laporan dan kasus.');
       await get(agent, '/tppk/cases').expect(403);
       await post(agent, '/tppk/cases', { summary: 'Kasus dari luar tim' }).expect(403);
     }

@@ -2,7 +2,8 @@ import { WORKSPACE_EXPORT_RETENTION_DAYS } from '@absah/contracts';
 import { schoolDate } from '../../../shared/school-date';
 import { withPlatform } from '../../../shared/db';
 import { defineConsumer, type Consumer } from '../../../shared/outbox';
-import type { ObjectStorage } from '../../../shared/storage';
+import { storageKey, type ObjectStorage } from '../../../shared/storage';
+import { EXPORT_FILE_MODULE } from '../domain/policies';
 import { expireExports, findExport, finishExport } from '../infrastructure/export-repo';
 import { buildWorkspaceZip } from './build';
 
@@ -19,8 +20,10 @@ export function workspaceExportConsumer(storage: ObjectStorage) {
         // Savepoint: a database error inside still lets the last attempt record the failure.
         await tx.transaction(async (sp) => {
           const built = await buildWorkspaceZip({ schoolId: event.schoolId, requestedBy: job.requestedBy, includeFiles: job.includeFiles, includeTppk: job.includeTppk, storage });
-          await storage.write(job.fileKey, built.zip, 'application/zip');
-          await finishExport(sp, job.id, { status: 'done', fileName: `data-sekolah-${schoolDate('Asia/Jakarta')}.zip`, sizeBytes: built.zip.length, tableCount: built.tables, fileCount: built.files });
+          // The key recorded at request time is only a placeholder: the folder says which code built the file.
+          const fileKey = storageKey(event.schoolId, EXPORT_FILE_MODULE, job.id);
+          await storage.write(fileKey, built.zip, 'application/zip');
+          await finishExport(sp, job.id, { status: 'done', fileKey, includeTppk: built.includeTppk, fileName: `data-sekolah-${schoolDate('Asia/Jakarta')}.zip`, sizeBytes: built.zip.length, tableCount: built.tables, fileCount: built.files });
         });
       } catch (err) {
         if (!delivery.lastAttempt) throw err;

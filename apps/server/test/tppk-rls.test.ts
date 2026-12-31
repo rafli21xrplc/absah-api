@@ -82,9 +82,11 @@ beforeAll(async () => {
 });
 
 describe('PUT /tppk/members (admin appoints the team)', () => {
-  it('warns below three members and lists the team to any staff member', async () => {
+  it('warns only when nobody can read complaints and lists the team to any staff member', async () => {
+    expect((await getTeam(guru).expect(200)).body).toMatchObject({ items: [], minimum: 1, belowMinimum: true });
+    expect((await putTeam(admin, [ids.bk ?? '']).expect(200)).body).toMatchObject({ minimum: 1, belowMinimum: false });
     const res = await putTeam(admin, [ids.bk ?? '', ids.wali ?? '']).expect(200);
-    expect(res.body as Team).toMatchObject({ minimum: 3, belowMinimum: true });
+    expect(res.body as Team).toMatchObject({ minimum: 1, belowMinimum: false });
     expect((res.body as Team).items.map((m) => m.name).sort()).toEqual(['Staf bk', 'Staf wali']);
     const seen = await getTeam(guru).expect(200);
     expect((seen.body as Team).items).toHaveLength(2);
@@ -109,13 +111,14 @@ describe('PUT /tppk/members (admin appoints the team)', () => {
 
   it('accepts only active staff of this school', async () => {
     const parent = await putTeam(admin, [ids.bk ?? '', ids.parent ?? '']).expect(400);
-    expect(JSON.stringify(parent.body)).toContain('staf aktif');
+    expect((parent.body as { message: string }).message).toBe('Penerima pengaduan harus staf aktif sekolah ini.');
     await putTeam(admin, [ids.bk ?? '', ids.outsider ?? '']).expect(400);
     await putTeam(admin, [ids.bk ?? '', ids.bk ?? '']).expect(400);
   });
 
   it('is for the admin alone', async () => {
-    await putTeam(kepsek, [ids.kepsek ?? '']).expect(403);
+    const denied = await putTeam(kepsek, [ids.kepsek ?? '']).expect(403);
+    expect((denied.body as { message: string }).message).toBe('Penerima pengaduan ditunjuk oleh admin sekolah.');
     await putTeam(guru, [ids.guru ?? '']).expect(403);
   });
 

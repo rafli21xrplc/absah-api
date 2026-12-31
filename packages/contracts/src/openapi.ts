@@ -2051,7 +2051,7 @@ function buildRegistry(): OpenAPIRegistry {
     path: `${API_BASE_PATH}/tppk/members`,
     tags: ['student-affairs'],
     summary: 'The TPPK team of the school (any staff member)',
-    description: `${tppkNote} belowMinimum is true with fewer than 3 members.`,
+    description: `${tppkNote} belowMinimum is true with no active member (minimum 1).`,
     security: [{ session: [] }],
     parameters: [{ ...schoolHeader, required: true }],
     responses: { 200: json(TppkMemberList, 'Team'), ...errors(401, 403, 404) },
