@@ -8,7 +8,7 @@ import type {
 import { audit, type AuditContext } from '../../../shared/audit';
 import { authorize } from '../../../shared/authorize';
 import { withTenant } from '../../../shared/db';
-import { ConflictError, NotFoundError, ValidationError } from '../../../shared/errors';
+import { ConflictError, ForbiddenError, NotFoundError, UnauthenticatedError, ValidationError } from '../../../shared/errors';
 import { emit } from '../../../shared/outbox';
 import type { Actor } from '../../../shared/policy';
 import { canInviteMembers } from '../domain/policies';
@@ -105,21 +105,30 @@ export async function previewInvitation(auth: Auth, token: string): Promise<Invi
   return { schoolName: invitation.schoolName, role: invitation.role, name: user.name, loginMethod, needsPassword };
 }
 
+/** The link reaches whoever sent the invitation, so it alone does not speak for an account that has a password. */
+function assertSignedInAs(userId: string, sessionUserId: string | null): void {
+  if (!sessionUserId) throw new UnauthenticatedError('Masuk dulu dengan email yang diundang, lalu buka lagi tautan undangan ini.');
+  if (sessionUserId !== userId) throw new ForbiddenError('Undangan ini untuk akun lain. Keluar, lalu masuk dengan email yang diundang.');
+}
+
 /**
- * Accepts an invitation: an email account without a password must choose one; the membership
- * becomes active. The password is set before the acceptance commits, so a failed acceptance can
- * simply be retried (it then no longer asks for a password).
+ * Accepts an invitation; the membership becomes active. An email account without a password must choose one. An
+ * account that already has one must be the signed-in user. The password is set before the acceptance commits, so
+ * after a failed acceptance the invitee signs in with it and accepts again.
  */
 export async function acceptInvitation(
   auth: Auth,
   input: AcceptInvitationRequest,
   meta: { requestId: string | null; ip: string | null },
+  sessionUserId: string | null,
 ): Promise<AcceptInvitationResponse> {
   const { parsed, user, loginMethod, needsPassword } = await readInvitation(auth, input.token);
+  let choseFirstPassword = false;
   if (needsPassword) {
     if (!input.password) throw new ValidationError([{ path: 'password', message: 'Buat kata sandi minimal 10 karakter.' }]);
-    await setInitialPassword(auth, user.id, input.password);
+    choseFirstPassword = await setInitialPassword(auth, user.id, input.password);
   }
+  if (loginMethod === 'password' && !choseFirstPassword) assertSignedInAs(user.id, sessionUserId);
 
   return withTenant({ schoolId: parsed.schoolId, userId: user.id }, async (tx) => {
     const invitation = await findOpenInvitation(tx, parsed.schoolId, parsed.hash);

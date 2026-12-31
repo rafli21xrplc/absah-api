@@ -15834,7 +15834,7 @@
         "tags": [
           "platform"
         ],
-        "summary": "Accept an invitation; email accounts without a password choose one (public)",
+        "summary": "Accept an invitation; email accounts without a password choose one, accounts with one must be signed in",
         "requestBody": {
           "content": {
             "application/json": {
@@ -15857,6 +15857,26 @@
           },
           "400": {
             "description": "Validation failed (VALIDATION_FAILED)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session (UNAUTHENTICATED)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a member, wrong role (FORBIDDEN) or 2FA missing (TWO_FACTOR_REQUIRED)",
             "content": {
               "application/json": {
                 "schema": {
