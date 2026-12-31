@@ -11,6 +11,11 @@ import { activeStudent, completeFollowUp, findNote, insertNote, listNotes, type 
 
 const scope = (actor: Actor) => ({ schoolId: actor.schoolId, userId: actor.userId });
 
+/** Who may write. Also asked before a stored answer is replayed (idempotent), which never reaches the use case. */
+export function assertCounselingWriter(actor: Actor): void {
+  authorize(actor, canWriteCounseling);
+}
+
 /** The note is decrypted only here, for the guru BK and admin the policy already let through. */
 function view(r: NoteRow): CounselingNote {
   return {
@@ -36,7 +41,7 @@ export function findCounselingStudents(actor: Actor, text: string): Promise<Poin
  * follow-up, never the note.
  */
 export function recordCounselingNote(actor: Actor, auditCtx: AuditContext, today: string, input: CreateCounselingNoteRequest): Promise<CounselingNote> {
-  authorize(actor, canWriteCounseling);
+  assertCounselingWriter(actor);
   const date = input.date ?? today;
   if (date > today) throw new ValidationError([{ path: 'date', message: 'Tanggal tidak boleh di masa depan.' }]);
   if (input.followUpOn && input.followUpOn < date) throw new ValidationError([{ path: 'followUpOn', message: 'Tanggal tindak lanjut tidak boleh sebelum tanggal sesi.' }]);
@@ -63,7 +68,7 @@ export function listCounselingNotes(actor: Actor, auditCtx: AuditContext, query:
 
 /** POST /counseling-notes/{id}/complete (guru BK): planned to done once (409 not_planned). The note itself never changes. */
 export function completeCounselingFollowUp(actor: Actor, auditCtx: AuditContext, id: string, now = new Date()): Promise<CounselingNote> {
-  authorize(actor, canWriteCounseling);
+  assertCounselingWriter(actor);
   return withTenant(scope(actor), async (tx) => {
     const note = await findNote(tx, id);
     if (!note) throw new NotFoundError('Catatan BK tidak ditemukan.');

@@ -6,12 +6,15 @@ import { getActor, getCtx } from '../../../shared/context';
 import { sendContract } from '../../../shared/http';
 import { idempotent } from '../../../shared/idempotency';
 import { resolveContext, type Auth } from '../../platform';
-import { findStudents, listVisits, recordVisit } from '../application/uks';
+import { assertUksStaff, findStudents, listVisits, recordVisit } from '../application/uks';
 
 const timezoneOf = (req: Request) => {
   const ctx = getCtx(req);
   return ctx.memberships.find((m) => m.schoolId === ctx.schoolId)?.timezone ?? 'Asia/Jakarta';
 };
+
+// A replayed answer carries the medical notes: whoever is no longer petugas UKS must not get them back.
+const staffWrite = idempotent(undefined, { authorizeReplay: (req) => assertUksStaff(getActor(req)) });
 
 /** UKS visits (KSW-08), behind student.uks. */
 export function uksRouter(auth: Auth): Router {
@@ -21,7 +24,7 @@ export function uksRouter(auth: Auth): Router {
   router.get('/uks/students', ...uks, async (req, res) => {
     sendContract(res, UksStudentList, await findStudents(getActor(req), UksStudentQuery.parse(req.query).q));
   });
-  router.post('/uks/visits', ...uks, idempotent(), async (req, res) => {
+  router.post('/uks/visits', ...uks, staffWrite, async (req, res) => {
     const actor = getActor(req);
     sendContract(res, UksVisit, await recordVisit(actor, auditContext(req, actor), timezoneOf(req), CreateUksVisitRequest.parse(req.body)));
   });
