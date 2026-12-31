@@ -7,6 +7,7 @@ import type { Actor } from '../../../shared/policy';
 import { canRecordMemorization, canSeeAllActivities } from '../domain/policies';
 import { studentForHabits } from '../infrastructure/habit-repo';
 import { insertLog, logsOf, searchActiveStudents } from '../infrastructure/memorization-repo';
+import { authorize } from '../../../shared/authorize';
 
 const scope = (actor: Actor) => ({ schoolId: actor.schoolId, userId: actor.userId });
 const LIST_LIMIT = 200;
@@ -27,6 +28,8 @@ const view = (studentId: string, r: Row): MemorizationLog => ({
   createdAt: new Date(r.created_at).toISOString(),
 });
 
+export const assertMayRecordMemorization = (actor: Actor) => authorize(actor, canRecordMemorization, 'Setoran hafalan dicatat oleh guru tahfidz.');
+
 /**
  * GET /memorization-logs?studentId (KEG-03): the student, their parents, their wali kelas, the leaders
  * and the writers (guru tahfidz, admin) read it; anyone else 404.
@@ -43,7 +46,7 @@ export function memorizationLogs(actor: Actor, studentId: string): Promise<Memor
 
 /** POST /memorization-logs: one setoran, listened to by the actor; today by default, never in the future. */
 export function recordMemorization(actor: Actor, auditCtx: AuditContext, today: string, input: CreateMemorizationLogRequest): Promise<MemorizationLog> {
-  if (!canRecordMemorization.allows(actor)) throw new ForbiddenError('Setoran hafalan dicatat oleh guru tahfidz.');
+  assertMayRecordMemorization(actor);
   const date = input.date ?? today;
   if (date > today) throw new ValidationError([{ path: 'date', message: 'Tanggal belum tiba.' }]);
   return withTenant(scope(actor), async (tx) => {

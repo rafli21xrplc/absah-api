@@ -7,7 +7,7 @@ import { sendContract } from '../../../shared/http';
 import { idempotent } from '../../../shared/idempotency';
 import { getSession } from '../../attendance';
 import { resolveContext, type Auth } from '../../platform';
-import { activityRecap, createActivity, findStudents, getActivity, getMembers, listForActor, patchActivity, setMembers, startSession } from '../application/activities';
+import { activityRecap, assertMayChangeActivity, assertMayCreateActivity, assertMaySetMembers, createActivity, findStudents, getActivity, getMembers, listForActor, patchActivity, setMembers, startSession } from '../application/activities';
 
 const timezoneOf = (req: Request) => {
   const ctx = getCtx(req);
@@ -23,11 +23,14 @@ function checkKind(req: Request, kind: string | undefined) {
 export function activitiesRouter(auth: Auth): Router {
   const router = Router();
   const school = resolveContext(auth, { school: 'required' });
+  const createWrite = idempotent({ authorizeReplay: (req) => assertMayCreateActivity(getActor(req)) });
+  const changeWrite = idempotent({ authorizeReplay: (req) => assertMayChangeActivity(getActor(req)) });
+  const membersWrite = idempotent({ authorizeReplay: (req) => assertMaySetMembers(getActor(req), ActivityIdParam.parse(req.params).activityId) });
 
   router.get('/activities', school, async (req, res) => {
     sendContract(res, ActivityList, await listForActor(getActor(req)));
   });
-  router.post('/activities', school, idempotent(), async (req, res) => {
+  router.post('/activities', school, createWrite, async (req, res) => {
     const actor = getActor(req);
     const input = CreateActivityRequest.parse(req.body);
     checkKind(req, input.kind);
@@ -40,7 +43,7 @@ export function activitiesRouter(auth: Auth): Router {
   router.get('/activities/:activityId', school, async (req, res) => {
     sendContract(res, Activity, await getActivity(getActor(req), ActivityIdParam.parse(req.params).activityId));
   });
-  router.patch('/activities/:activityId', school, idempotent(), async (req, res) => {
+  router.patch('/activities/:activityId', school, changeWrite, async (req, res) => {
     const actor = getActor(req);
     const input = UpdateActivityRequest.parse(req.body);
     checkKind(req, input.kind);
@@ -49,7 +52,7 @@ export function activitiesRouter(auth: Auth): Router {
   router.get('/activities/:activityId/members', school, async (req, res) => {
     sendContract(res, ActivityMemberList, await getMembers(getActor(req), ActivityIdParam.parse(req.params).activityId));
   });
-  router.put('/activities/:activityId/members', school, idempotent(), async (req, res) => {
+  router.put('/activities/:activityId/members', school, membersWrite, async (req, res) => {
     const actor = getActor(req);
     sendContract(res, ActivityMemberList, await setMembers(actor, auditContext(req, actor), ActivityIdParam.parse(req.params).activityId, SetActivityMembersRequest.parse(req.body)));
   });

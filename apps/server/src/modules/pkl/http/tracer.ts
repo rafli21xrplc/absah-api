@@ -17,10 +17,11 @@ import { auditContext } from '../../../shared/audit';
 import { requireCap } from '../../../shared/capability';
 import { getActor } from '../../../shared/context';
 import { sendContract } from '../../../shared/http';
-import { idempotent } from '../../../shared/idempotency';
+import { idempotent, replayAllowedBy } from '../../../shared/idempotency';
 import { resolveContext, type Auth } from '../../platform';
 import { alumniFromClass, createAlumnus, exportTracer, inviteAlumni, listAlumni, listTracerClasses, recap, saveResponse } from '../application/tracer';
 import { todayOf } from './clock';
+import { canManageTracer } from '../domain/policies';
 
 /** Tracer study (PKL-05), behind pkl.tracer. */
 export function pklTracerRouter(auth: Auth): Router {
@@ -30,20 +31,20 @@ export function pklTracerRouter(auth: Auth): Router {
   router.get('/tracer/alumni', ...tracer, async (req, res) => {
     sendContract(res, TracerAlumniList, await listAlumni(getActor(req), TracerAlumniQuery.parse(req.query)));
   });
-  router.post('/tracer/alumni', ...tracer, idempotent(), async (req, res) => {
+  router.post('/tracer/alumni', ...tracer, idempotent({ authorizeReplay: replayAllowedBy(canManageTracer) }), async (req, res) => {
     const actor = getActor(req);
     sendContract(res, TracerAlumnus, await createAlumnus(actor, auditContext(req, actor), CreateTracerAlumnusRequest.parse(req.body)), 201);
   });
-  router.post('/tracer/alumni/from-class', ...tracer, idempotent(), async (req, res) => {
+  router.post('/tracer/alumni/from-class', ...tracer, idempotent({ authorizeReplay: replayAllowedBy(canManageTracer) }), async (req, res) => {
     const actor = getActor(req);
     sendContract(res, AlumniFromClassResult, await alumniFromClass(actor, auditContext(req, actor), AlumniFromClassRequest.parse(req.body)));
   });
-  router.put('/tracer/alumni/:alumnusId/response', ...tracer, idempotent(), async (req, res) => {
+  router.put('/tracer/alumni/:alumnusId/response', ...tracer, idempotent({ authorizeReplay: replayAllowedBy(canManageTracer) }), async (req, res) => {
     const actor = getActor(req);
     const { alumnusId } = TracerAlumnusIdParam.parse(req.params);
     sendContract(res, TracerAlumnus, await saveResponse(actor, auditContext(req, actor), alumnusId, SaveTracerResponseRequest.parse(req.body)));
   });
-  router.post('/tracer/invitations', ...tracer, idempotent(), async (req, res) => {
+  router.post('/tracer/invitations', ...tracer, idempotent({ authorizeReplay: replayAllowedBy(canManageTracer) }), async (req, res) => {
     const actor = getActor(req);
     sendContract(res, InviteTracerResult, await inviteAlumni(actor, auditContext(req, actor), InviteTracerRequest.parse(req.body)), 202);
   });

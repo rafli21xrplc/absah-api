@@ -60,6 +60,18 @@ async function visibleJournal(tx: Tx, actor: Actor, id: string): Promise<Journal
   return row;
 }
 
+async function reviewableJournal(tx: Tx, actor: Actor, id: string): Promise<JournalRow> {
+  const row = await visibleJournal(tx, actor, id);
+  if (!mayReview(actor, row)) throw notFound();
+  return row;
+}
+
+export function assertMayReviewJournal(actor: Actor, id: string): Promise<void> {
+  return withTenant(scope(actor), async (tx) => {
+    await reviewableJournal(tx, actor, id);
+  });
+}
+
 /** GET /pkl/journals: newest first, the last 31 days unless a range is given. */
 export function listPklJournals(actor: Actor, today: string, query: PklJournalQuery): Promise<PklJournalList> {
   const from = query.from ?? (query.to ? addDays(query.to, -30) : addDays(today, -30));
@@ -124,8 +136,7 @@ export async function writePklJournal(actor: Actor, auditCtx: AuditContext, stor
 /** POST /pkl/journals/{id}/review: approve or ask for a revision (submitted only, else 409 not_submitted). */
 export function reviewPklJournal(actor: Actor, auditCtx: AuditContext, id: string, input: ReviewPklJournalRequest, now = new Date()): Promise<PklJournal> {
   return withTenant(scope(actor), async (tx) => {
-    const row = await visibleJournal(tx, actor, id);
-    if (!mayReview(actor, row)) throw notFound();
+    await reviewableJournal(tx, actor, id);
     const locked = await lockJournalById(tx, id);
     if (!locked) throw notFound();
     if (locked.status !== 'submitted') throw new ConflictError('Jurnal ini sudah ditinjau.', { reason: 'not_submitted' });

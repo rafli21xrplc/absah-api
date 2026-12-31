@@ -72,6 +72,12 @@ async function checkIn(tx: Tx, actor: Actor, auditCtx: AuditContext, ctx: { room
   return { result: view(row, seat.seatNo, seat.name, false), created: true };
 }
 
+export function assertMayRecordRoom(actor: Actor, roomId: string): Promise<void> {
+  return withTenant(scope(actor), async (tx) => {
+    mayRecord(actor, (await load(tx, actor, roomId)).room);
+  });
+}
+
 /** POST /exam/rooms/{id}/attendance: the pengawas ticks a student by hand (the phone did not scan, the card is lost). */
 export function checkInManually(actor: Actor, auditCtx: AuditContext, roomId: string, input: ExamCheckInRequest, now = new Date()) {
   return withTenant(scope(actor), async (tx) => {

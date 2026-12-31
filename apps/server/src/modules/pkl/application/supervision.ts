@@ -1,4 +1,4 @@
-import { PKL_AUTO_CONFIRM_HOURS, type ConfirmPklCheckinsRequest, type DisputePklCheckinRequest, type PklSupervisionDay } from '@absah/contracts';
+import { PKL_AUTO_CONFIRM_HOURS, type ConfirmPklCheckinsRequest, type DisputePklCheckinRequest, PklSupervisionDay } from '@absah/contracts';
 import type { Tx } from '@absah/db';
 import { sql } from 'drizzle-orm';
 import type { Logger } from 'pino';
@@ -15,6 +15,7 @@ import { lockCheckin, lockPendingBefore, lockPendingOfMentor, markConfirmed, mar
 import { checkinStatus } from './checkins';
 
 const scope = (actor: Actor) => ({ schoolId: actor.schoolId, userId: actor.userId });
+const NO_CHECKIN = 'Check-in tidak ditemukan.';
 
 function dayOf(timezone: string, date: string | undefined, now: Date): string {
   const today = schoolDate(timezone, now);
@@ -37,6 +38,20 @@ async function day(tx: Tx, mentorId: string, date: string): Promise<PklSupervisi
     };
   });
   return { date, pending: items.filter((i) => i.checkIn?.confirmStatus === 'pending').length, items };
+}
+
+/**
+ * A kept answer lists the supervisor's students of a day: it goes back only while every one of them
+ * is still theirs. A kept error has no list and needs the role alone.
+ */
+export function assertStillSupervises(actor: Actor, kept: unknown): Promise<void> {
+  authorize(actor, canSuperviseAtDudi);
+  const answer = PklSupervisionDay.safeParse(kept);
+  if (!answer.success) return Promise.resolve();
+  return withTenant(scope(actor), async (tx) => {
+    const mine = new Set((await day(tx, actor.userId, answer.data.date)).items.map((i) => i.placementId));
+    if (!answer.data.items.every((i) => mine.has(i.placementId))) throw new NotFoundError(NO_CHECKIN);
+  });
 }
 
 /** Confirmed check-ins become the day's status: H, or T after opening time (source pkl_confirm). */
@@ -66,7 +81,7 @@ export function confirmCheckins(actor: Actor, auditCtx: AuditContext, timezone: 
   return withTenant(scope(actor), async (tx) => {
     if (input.checkinIds) {
       const mine = await mentorCheckins(tx, actor.userId, input.checkinIds);
-      if (mine.length !== new Set(input.checkinIds).size || mine.some((m) => m.schoolDate !== d)) throw new NotFoundError('Check-in tidak ditemukan.');
+      if (mine.length !== new Set(input.checkinIds).size || mine.some((m) => m.schoolDate !== d)) throw new NotFoundError(NO_CHECKIN);
     }
     const rows = await lockPendingOfMentor(tx, actor.userId, d, input.checkinIds);
     await applyConfirmations(tx, actor.schoolId, rows, actor.userId, now);
@@ -82,7 +97,7 @@ export function disputeCheckin(actor: Actor, auditCtx: AuditContext, id: string,
   authorize(actor, canSuperviseAtDudi);
   return withTenant(scope(actor), async (tx) => {
     const row = await lockCheckin(tx, id);
-    if (!row || row.kind !== 'in' || row.industryMentorId !== actor.userId) throw new NotFoundError('Check-in tidak ditemukan.');
+    if (!row || row.kind !== 'in' || row.industryMentorId !== actor.userId) throw new NotFoundError(NO_CHECKIN);
     if (row.confirmStatus !== 'pending') throw new ConflictError('Check-in ini sudah tidak menunggu konfirmasi.', { reason: 'not_pending' });
     await markDisputed(tx, id, actor.userId, input.reason, now);
     await audit(tx, auditCtx, 'pkl.checkin_disputed', { type: 'pkl_checkin', id }, { before: { confirmStatus: 'pending' }, after: { confirmStatus: 'disputed' } });

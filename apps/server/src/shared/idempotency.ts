@@ -48,7 +48,8 @@ const userScope: IdempotencyScopeOf = (req) => {
 };
 
 /** Throw what a new request would get (403 or 404) to refuse the caller. */
-export type ReplayCheck = (req: Request) => void | Promise<void>;
+/** `kept` is the stored answer (parsed), for answers whose rows the request alone does not name. */
+export type ReplayCheck = (req: Request, kept: unknown) => void | Promise<void>;
 
 /** For routes whose use case asks only for a role: the same policy, asked again. */
 export const replayAllowedBy = (policy: Policy): ReplayCheck => (req) => authorize(getActor(req), policy);
@@ -79,7 +80,7 @@ export function idempotent({ authorizeReplay, scopeOf = userScope, answer = 'sto
       const claim = await claimKey(scope, parsed.data, requestHash(req));
 
       if (claim.kind === 'replay') {
-        await authorizeReplay?.(req);
+        await authorizeReplay?.(req, claim.body === null ? null : (JSON.parse(claim.body) as unknown));
         res.setHeader('Cache-Control', 'no-store');
         // Also for rows that still hold a secret: the body is never sent again.
         if (once(claim.status)) {

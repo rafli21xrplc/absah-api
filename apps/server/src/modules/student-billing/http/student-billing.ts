@@ -5,13 +5,14 @@ import { auditContext } from '../../../shared/audit';
 import { requireCap } from '../../../shared/capability';
 import { getActor, getCtx } from '../../../shared/context';
 import { sendContract } from '../../../shared/http';
-import { idempotent } from '../../../shared/idempotency';
+import { idempotent, replayAllowedBy } from '../../../shared/idempotency';
 import { schoolDate } from '../../../shared/school-date';
 import { resolveContext, type Auth } from '../../platform';
 import { issueBills, listStudentBills, voidBill } from '../application/bills';
 import { listBillingClasses, createFeeType, listFeeTypesFor, updateFeeTypeFor } from '../application/fees';
-import { myBills, requestStudentPayment } from '../application/payments';
+import { assertMayPayInstallment, myBills, requestStudentPayment } from '../application/payments';
 import { billingRecap } from '../application/recap';
+import { canManageBilling } from '../domain/policies';
 
 /** Today on the selected school's clock (default Asia/Jakarta). */
 const today = (req: Request): string => {
@@ -30,22 +31,22 @@ export function studentBillingRouter(auth: Auth, provider: PaymentProvider | nul
   router.get('/student-billing/fee-types', ...billing, async (req, res) => {
     sendContract(res, FeeTypeList, await listFeeTypesFor(getActor(req), FeeTypesQuery.parse(req.query).includeInactive));
   });
-  router.post('/student-billing/fee-types', ...billing, idempotent(), async (req, res) => {
+  router.post('/student-billing/fee-types', ...billing, idempotent({ authorizeReplay: replayAllowedBy(canManageBilling) }), async (req, res) => {
     const actor = getActor(req);
     sendContract(res, FeeType, await createFeeType(actor, auditContext(req, actor), CreateFeeTypeRequest.parse(req.body)), 201);
   });
-  router.patch('/student-billing/fee-types/:feeTypeId', ...billing, idempotent(), async (req, res) => {
+  router.patch('/student-billing/fee-types/:feeTypeId', ...billing, idempotent({ authorizeReplay: replayAllowedBy(canManageBilling) }), async (req, res) => {
     const actor = getActor(req);
     sendContract(res, FeeType, await updateFeeTypeFor(actor, auditContext(req, actor), FeeTypeIdParam.parse(req.params).feeTypeId, UpdateFeeTypeRequest.parse(req.body)));
   });
-  router.post('/student-billing/issue', ...billing, idempotent(), async (req, res) => {
+  router.post('/student-billing/issue', ...billing, idempotent({ authorizeReplay: replayAllowedBy(canManageBilling) }), async (req, res) => {
     const actor = getActor(req);
     sendContract(res, IssueBillsResult, await issueBills(actor, auditContext(req, actor), IssueBillsRequest.parse(req.body)), 201);
   });
   router.get('/student-billing/bills', ...billing, async (req, res) => {
     sendContract(res, StudentBillList, await listStudentBills(getActor(req), BillsQuery.parse(req.query), today(req)));
   });
-  router.post('/student-billing/bills/:billId/void', ...billing, idempotent(), async (req, res) => {
+  router.post('/student-billing/bills/:billId/void', ...billing, idempotent({ authorizeReplay: replayAllowedBy(canManageBilling) }), async (req, res) => {
     const actor = getActor(req);
     sendContract(res, StudentBill, await voidBill(actor, auditContext(req, actor), BillIdParam.parse(req.params).billId, VoidBillRequest.parse(req.body), today(req)));
   });
@@ -57,7 +58,8 @@ export function studentBillingRouter(auth: Auth, provider: PaymentProvider | nul
   router.get('/student-billing/mine', ...billing, async (req, res) => {
     sendContract(res, MyBillsList, await myBills(getActor(req), today(req)));
   });
-  router.post('/student-billing/installments/:installmentId/payments', ...billing, idempotent(), async (req, res) => {
+  const payWrite = idempotent({ authorizeReplay: (req) => assertMayPayInstallment(getActor(req), InstallmentIdParam.parse(req.params).installmentId) });
+  router.post('/student-billing/installments/:installmentId/payments', ...billing, payWrite, async (req, res) => {
     const actor = getActor(req);
     sendContract(res, StudentPayment, await requestStudentPayment(actor, auditContext(req, actor), provider, InstallmentIdParam.parse(req.params).installmentId, RequestStudentPaymentRequest.parse(req.body)), 202);
   });

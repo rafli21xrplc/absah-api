@@ -4,10 +4,11 @@ import { auditContext } from '../../../shared/audit';
 import { requireCap } from '../../../shared/capability';
 import { getActor } from '../../../shared/context';
 import { sendContract } from '../../../shared/http';
-import { idempotent } from '../../../shared/idempotency';
+import { idempotent, replayAllowedBy } from '../../../shared/idempotency';
 import { resolveContext, type Auth } from '../../platform';
 import { todayOf } from './clock';
 import { createDudiPartner, findPklStudents, listDudiPartners, listSchoolMentors, patchDudiPartner } from '../application/partners';
+import { canManagePkl } from '../domain/policies';
 
 /** DUDI partners and pickers for placements (PKL-01), behind pkl.enabled. */
 export function pklPartnersRouter(auth: Auth): Router {
@@ -17,11 +18,11 @@ export function pklPartnersRouter(auth: Auth): Router {
   router.get('/pkl/partners', ...pkl, async (req, res) => {
     sendContract(res, DudiPartnerList, await listDudiPartners(getActor(req), todayOf(req)));
   });
-  router.post('/pkl/partners', ...pkl, idempotent(), async (req, res) => {
+  router.post('/pkl/partners', ...pkl, idempotent({ authorizeReplay: replayAllowedBy(canManagePkl) }), async (req, res) => {
     const actor = getActor(req);
     sendContract(res, DudiPartner, await createDudiPartner(actor, auditContext(req, actor), todayOf(req), CreateDudiPartnerRequest.parse(req.body)), 201);
   });
-  router.patch('/pkl/partners/:partnerId', ...pkl, idempotent(), async (req, res) => {
+  router.patch('/pkl/partners/:partnerId', ...pkl, idempotent({ authorizeReplay: replayAllowedBy(canManagePkl) }), async (req, res) => {
     const actor = getActor(req);
     const { partnerId } = DudiPartnerIdParam.parse(req.params);
     sendContract(res, DudiPartner, await patchDudiPartner(actor, auditContext(req, actor), todayOf(req), partnerId, UpdateDudiPartnerRequest.parse(req.body)));
