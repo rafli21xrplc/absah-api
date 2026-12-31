@@ -2,14 +2,15 @@ import { WORKSPACE_EXPORT_RETENTION_DAYS, type CreateWorkspaceExportRequest, typ
 import { uuidv7 } from 'uuidv7';
 import { audit, type AuditContext } from '../../../shared/audit';
 import { authorize } from '../../../shared/authorize';
+import { isComplaintRecipient } from '../../../shared/complaint-recipient';
 import { withTenant } from '../../../shared/db';
-import { ConflictError, NotFoundError } from '../../../shared/errors';
+import { ConflictError, ForbiddenError, NotFoundError } from '../../../shared/errors';
 import { emit } from '../../../shared/outbox';
 import { isUniqueViolation } from '../../../shared/pg-errors';
 import type { Actor } from '../../../shared/policy';
 import { storageKey, type ObjectStorage } from '../../../shared/storage';
-import { canExportWorkspace } from '../domain/policies';
-import { findExport, insertExport, isTppkMember, listExports as listRows, type WorkspaceExportRow } from '../infrastructure/export-repo';
+import { canDownloadComplaintExport, canExportWorkspace, isCurrentArchive } from '../domain/policies';
+import { findExport, insertExport, listExports as listRows, type WorkspaceExportRow } from '../infrastructure/export-repo';
 
 const scope = (actor: Actor) => ({ schoolId: actor.schoolId, userId: actor.userId });
 export const WORKSPACE_EXPORT_CONTENT_TYPE = 'application/zip';
@@ -39,7 +40,7 @@ export async function requestWorkspaceExport(actor: Actor, auditCtx: AuditContex
   try {
     return await withTenant(scope(actor), async (tx) => {
       const id = uuidv7();
-      const includeTppk = await isTppkMember(tx, actor.userId);
+      const includeTppk = await isComplaintRecipient(tx, actor.userId);
       await insertExport(tx, { id, schoolId: actor.schoolId, includeFiles: input.includeFiles, includeTppk, fileKey: storageKey(actor.schoolId, 'workspace_exports', id), requestedBy: actor.userId });
       await audit(tx, auditCtx, 'workspace_export.requested', { type: 'workspace_export', id }, { after: { includeFiles: input.includeFiles, includeTppk } });
       await emit(tx, 'workspace_export.requested', { workspaceExportId: id });
@@ -67,14 +68,21 @@ export function getWorkspaceExport(actor: Actor, id: string): Promise<WorkspaceE
   });
 }
 
-/** A presigned 5-minute link; every download is audited (the file holds the whole school). */
+/**
+ * A presigned 5-minute link; every download is audited (the file holds the whole school). An export with complaint data is
+ * checked again here, because the requester may have stopped being a recipient since asking.
+ */
 export function downloadWorkspaceExport(actor: Actor, auditCtx: AuditContext, id: string, storage: ObjectStorage): Promise<WorkspaceExportDownload> {
   authorize(actor, canExportWorkspace);
   return withTenant(scope(actor), async (tx) => {
     const row = await findExport(tx, id);
     if (!row) throw new NotFoundError('Ekspor tidak ditemukan.');
+    if (row.includeTppk && !canDownloadComplaintExport({ requestedBy: row.requestedBy, userId: actor.userId, isRecipient: await isComplaintRecipient(tx, actor.userId) })) {
+      throw new ForbiddenError('Ekspor ini memuat data pengaduan. Hanya pembuatnya yang masih menjadi penerima yang bisa mengunduh.');
+    }
     if (row.status === 'expired') throw new ConflictError(`Berkas sudah dihapus setelah ${WORKSPACE_EXPORT_RETENTION_DAYS} hari. Buat ekspor baru.`, { reason: 'expired' });
     if (row.status !== 'done' || !row.fileName) throw new ConflictError('Berkas belum siap.', { reason: 'not_ready' });
+    if (!isCurrentArchive(row.fileKey)) throw new ConflictError('Ekspor ini dibuat sebelum pembaruan keamanan dan tidak bisa diunduh lagi. Siapkan berkas baru.', { reason: 'outdated' });
     const link = await storage.presignDownload({ key: row.fileKey, contentType: WORKSPACE_EXPORT_CONTENT_TYPE, fileName: row.fileName });
     await audit(tx, auditCtx, 'workspace_export.downloaded', { type: 'workspace_export', id });
     return { url: link.url, fileName: row.fileName, expiresAt: link.expiresAt.toISOString() };

@@ -31,14 +31,8 @@ export async function insertExport(tx: Tx, values: { id: string; schoolId: strin
   await tx.insert(w).values(values);
 }
 
-export function finishExport(tx: Tx, id: string, fields: { status: 'done' | 'failed' | 'expired'; fileName?: string; sizeBytes?: number; tableCount?: number; fileCount?: number; error?: string }) {
+export function finishExport(tx: Tx, id: string, fields: { status: 'done' | 'failed' | 'expired'; fileKey?: string; includeTppk?: boolean; fileName?: string; sizeBytes?: number; tableCount?: number; fileCount?: number; error?: string }) {
   return tx.update(w).set({ ...fields, finishedAt: new Date() }).where(eq(w.id, id));
-}
-
-/** Whether the user is on the school's TPPK team: the only people whose export may hold the tppk schema. */
-export async function isTppkMember(tx: Tx, userId: string): Promise<boolean> {
-  const [row] = await tx.select({ id: schema.tppkMembers.id }).from(schema.tppkMembers).where(eq(schema.tppkMembers.userId, userId));
-  return Boolean(row);
 }
 
 /** Finished exports older than the cutoff, marked expired (their files are removed by the caller). */

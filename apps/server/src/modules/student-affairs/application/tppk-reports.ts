@@ -40,8 +40,8 @@ export function reportChannel(schoolId: string): Promise<TppkChannel> {
 }
 
 /**
- * Files a report (KSW-06). Anonymous: the account is not even looked at, and the audit entry has no
- * actor and no IP. The tracking code goes back once; only its keyed hash is stored.
+ * Files a report (KSW-06). Anonymous: the account is not even looked at. The audit entry never has
+ * an actor, an IP or the category, named or not: admins read the audit trail. The tracking code goes back once; only its keyed hash is stored.
  * tppk.report_received tells the TPPK members only.
  */
 export function fileReport(input: CreateTppkReportRequest, reporterUserId: string | null, requestId: string | null): Promise<TppkReportReceipt> {
@@ -65,10 +65,10 @@ export function fileReport(input: CreateTppkReportRequest, reporterUserId: strin
     });
     await audit(
       tx,
-      { schoolId: input.schoolId, actorUserId: userId, requestId, ip: null },
+      { schoolId: input.schoolId, actorUserId: null, requestId, ip: null },
       'tppk.report_filed',
       { type: 'tppk_report', id },
-      { after: { category: input.category, anonymous: input.anonymous } },
+      { after: { anonymous: input.anonymous } },
       { omitIp: true },
     );
     await emit(tx, 'tppk.report_received', { reportId: id });

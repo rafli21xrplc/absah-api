@@ -522,7 +522,7 @@ Uji per irisan sesuai CLAUDE.md bagian Testing expectations.
 ### Prompt 5.2 — Kanal TPPK (KSW-06, KSW-07)
 
 ```text
-Baca docs/architecture.md bagian "Alur kunci > Lapor kekerasan ke TPPK" dan
+Baca docs/architecture.md bagian "Alur kunci > Pengaduan" dan
 "Keamanan > Kontrol untuk fitur sensitif v2". Ini fitur paling sensitif; ikuti persis.
 
 Tugas:
@@ -534,7 +534,7 @@ Tugas:
 - GET /tppk/reports/track/{code} menampilkan status saja (diterima, ditangani, selesai).
 - Kronologi dan catatan kasus terenkripsi. Setiap baca dan ubah tercatat di audit_logs.
 - tppk.report_received hanya memberi tahu anggota TPPK, tidak ke kepsek atau wali kelas.
-- Admin menunjuk anggota TPPK (minimal 3); peringatan bila kurang.
+- Admin menunjuk penerima pengaduan (minimal 1, disarankan 2); peringatan bila kurang.
 - UI: formulir lapor yang tenang dan singkat (bisa dibuka dari QR poster), papan kasus untuk TPPK.
 
 Uji wajib: non-anggota (termasuk admin dan kepsek) mendapat 0 baris; log aplikasi tidak memuat

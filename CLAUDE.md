@@ -454,7 +454,8 @@ Other modules import ONLY from <module>/index.ts. Cross-module side effects go t
 ## Glossary
 rombel = class group; wali kelas = homeroom teacher; guru mapel = subject teacher;
 piket = duty teacher; S/I/A = sakit/izin/alpa (sick/excused/absent), H = hadir, T = terlambat;
-izin = leave request; TPPK = school anti-violence team; UKS = school clinic;
+izin = leave request; pengaduan = the school complaint channel (Permendikdasmen 6/2026), read only by the penerima pengaduan
+(appointed staff, rows of tppk.members); `tppk` stays as the internal identifier (routes, schema, capability); UKS = school clinic;
 PKL = industry internship (SMK); DUDI = industry partner; pembimbing = supervisor;
 7 KAIH = seven habits journal; MBG = free school meal program, PIC MBG = meal coordinator;
 Dapodik / EMIS = national student databases (MoE / Ministry of Religious Affairs);

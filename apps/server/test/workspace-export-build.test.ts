@@ -136,7 +136,7 @@ describe('building the workspace export (PLT-11)', () => {
     const list = text(files, 'berkas/_daftar.csv');
     expect(list).toContain('leave_requests,attachment_key');
     expect(list).toContain('tidak ditemukan di penyimpanan');
-    expect(text(files, 'README.txt')).toContain('Skema TPPK (tabel/tppk/) ikut');
+    expect(text(files, 'README.txt')).toContain('Data pengaduan (skema tppk, tabel/tppk/) ikut');
   });
 
   it('leaves the tppk schema out for an admin who is not on the team, and the files out when not asked', async () => {
@@ -146,7 +146,7 @@ describe('building the workspace export (PLT-11)', () => {
     expect([...files.keys()].some((k) => k.startsWith('tabel/tppk/'))).toBe(false);
     expect([...files.keys()].some((k) => k.startsWith('berkas/'))).toBe(false);
     expect(files.has('tabel/students.csv')).toBe(true);
-    expect(text(files, 'README.txt')).toContain('Skema TPPK tidak ikut');
+    expect(text(files, 'README.txt')).toContain('Data pengaduan (skema tppk) tidak ikut');
     expect(text(files, 'README.txt')).toContain('Berkas unggahan tidak diminta');
   });
 

@@ -90,7 +90,7 @@ describe('POST /tppk/reports (KSW-06)', () => {
       .db.select({ actor: schema.auditLogs.actorUserId, ipHash: schema.auditLogs.ipHash, after: schema.auditLogs.after })
       .from(schema.auditLogs)
       .where(and(eq(schema.auditLogs.schoolId, school), eq(schema.auditLogs.action, 'tppk.report_filed')));
-    expect(entry).toEqual({ actor: null, ipHash: null, after: { category: 'perundungan', anonymous: true } });
+    expect(entry).toEqual({ actor: null, ipHash: null, after: { anonymous: true } });
 
     const events = await getDb()
       .db.select({ payload: schema.outboxEvents.payload })

@@ -3,7 +3,9 @@ import { schema } from '@absah/db';
 import { and, eq } from 'drizzle-orm';
 import { uuidv7 } from 'uuidv7';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { EXPORT_FILE_MODULE } from '../src/modules/workspace-export/domain/policies';
 import { getDb, withTenant } from '../src/shared/db';
+import { storageKey } from '../src/shared/storage';
 import { buildTestApp, enableTotp, signIn, type Agent } from './harness';
 
 const t = buildTestApp();
@@ -86,9 +88,10 @@ describe('asking for the workspace (PLT-11)', () => {
     const notReady = await get(admin, school, `/${id}/download`).expect(409);
     expect((notReady.body as { details: { reason: string } }).details.reason).toBe('not_ready');
 
-    const [row] = await withTenant({ schoolId: school, userId: null }, (tx) => tx.select({ fileKey: schema.workspaceExports.fileKey }).from(schema.workspaceExports).where(eq(schema.workspaceExports.id, id)));
-    await t.storage.write(row?.fileKey ?? '', Buffer.from('zip bytes'), 'application/zip');
-    await withTenant({ schoolId: school, userId: null }, (tx) => tx.update(schema.workspaceExports).set({ status: 'done', fileName: 'data-sekolah.zip', sizeBytes: 9, tableCount: 3, fileCount: 0, finishedAt: new Date() }).where(eq(schema.workspaceExports.id, id)));
+    // What the worker leaves behind: the file in the folder of the current build code, and that key on the row.
+    const fileKey = storageKey(school, EXPORT_FILE_MODULE, id);
+    await t.storage.write(fileKey, Buffer.from('zip bytes'), 'application/zip');
+    await withTenant({ schoolId: school, userId: null }, (tx) => tx.update(schema.workspaceExports).set({ status: 'done', fileKey, fileName: 'data-sekolah.zip', sizeBytes: 9, tableCount: 3, fileCount: 0, finishedAt: new Date() }).where(eq(schema.workspaceExports.id, id)));
 
     const link = bodyOf<WorkspaceExportDownload>(await get(admin, school, `/${id}/download`).expect(200));
     expect(link.fileName).toBe('data-sekolah.zip');
