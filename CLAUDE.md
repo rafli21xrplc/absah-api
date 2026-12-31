@@ -72,7 +72,8 @@ Other modules import ONLY from <module>/index.ts. Cross-module side effects go t
 - Sessions now (ops, e2e): `pnpm --filter @absah/server attendance:generate --school <id> [--date YYYY-MM-DD] [--force]`
   (--force: also on non-school days and again after a timetable change; existing sessions kept).
   (ops) creates the school and invites its first admin; the admin runs the setup wizard.
-- Invitations (POST /school/invitations, admin): staff by email (password) or WhatsApp (OTP). The
+- Invitations (POST /school/invitations, admin): staff by email (password) or WhatsApp (OTP); roles in
+  TWO_FACTOR_REQUIRED_ROLES by email only (requiresTwoFactor, domain/policies.ts). The
   token is "<schoolId>.<secret>" (only an HMAC stored, 7 days, single use) so preview/accept run in
   withTenant(schoolId) without bypassing RLS. Links use a #fragment and tokens travel in request
   bodies, never in paths. Delivery over WhatsApp/email arrives in 3.2 (event membership.invited).
