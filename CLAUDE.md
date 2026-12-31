@@ -945,19 +945,21 @@ e-Rapor / RDM = report-card systems (MoE / madrasah); yayasan = foundation ownin
 - Ops: `pnpm --filter @absah/server billing:exempt --school <id> --from --to [--name] [--remove]`
   (owner role) marks a long year-end break as exempt holidays; short breaks stay billed.
   `billing:issue --school <id> --month YYYY-MM` issues one month now (idempotent; ops, e2e).
-- One-off Rp10.000 -> Rp5.000 correction: `pnpm --filter @absah/server billing:reprice (--school <id> |
-  --all) [--apply]`, owner role in DATABASE_URL (domain/reprice.ts, application/reprice.ts). Order:
-  (1) deploy the Rp5.000 code to API and worker, so no new Rp10.000 invoice is issued; (2) dry run
-  (no --apply) and keep the output; (3) the owner reviews repriced, moneyReceived and skipped;
-  (4) run again with --apply; (5) a dry run afterwards lists no repriced rows.
-  Unpaid invoices are recomputed from their stored line days (number and month kept, line shares
-  updated), audited billing.invoice_repriced with before/after. Never changed: paid or partly paid
-  (also money only announced by webhook) -> moneyReceived with difference, for a credit / refund
-  decision; void (counted); skipped payment_opening (worker not done), payment_open (VA / QRIS
-  payable until openUntil: run again after it expires, there is no cancel), lines_mismatch (check by
-  hand), error (exit code 1, run again). Every run also lists overpaid: invoices at Rp5.000 that
-  received more than their total (e.g. an old VA paid afterwards), for the same owner decision; run
-  a dry run again once bil.apply-payments has caught up.
+- Correction of older one-price invoices (tiers null, Rp10.000 or Rp5.000) to the tiered tariff:
+  `pnpm --filter @absah/server billing:reprice (--school <id> | --all)` is a dry run; applying needs
+  `--apply --decision <reference>` and MUST wait for the owner's answer to K1 (HARGA-02); owner role in
+  DATABASE_URL (domain/reprice.ts, application/reprice.ts). Order: (1) deploy the tiered code to API and
+  worker; (2) dry run and keep the output; (3) the owner reviews repriced, moneyReceived and skipped and
+  decides; (4) run with --apply --decision; (5) a dry run afterwards lists no repriced rows. Unpaid
+  invoices are recomputed from their stored student-days (number and month kept, tiers, unit_price, total
+  and line shares written), audited billing.invoice_repriced with before/after and the decision. Never
+  changed: already tiered (which makes a rerun safe); paid or partly paid (also money only announced by
+  webhook) -> moneyReceived with difference, for a credit / refund decision; void (counted); skipped
+  unexpected_price, payment_opening (worker not done), payment_open (VA / QRIS payable until openUntil:
+  run again after it expires, there is no cancel), lines_mismatch (lines do not explain the old total, or
+  more student-days than possible: check by hand), error (exit code 1, run again). Every run also lists
+  overpaid: tiered invoices that received more than their total (e.g. an old VA paid afterwards), for the
+  same owner decision; run a dry run again once bil.apply-payments has caught up.
 - Payments (shared/payments PaymentProvider; PAYMENT_PROVIDER none|fake, fake refused in production,
   PAYMENT_WEBHOOK_SECRET required with a gateway; a real gateway adapter comes with its sandbox account):
   POST /billing/invoices/{id}/payments { method va|qris } (admin, idempotent, 202, audited; reuses an

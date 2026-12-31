@@ -1,23 +1,33 @@
 /**
- * One-off correction (owner decision, 22 Dec 2026): invoices issued at Rp10.000 per student become
- * Rp5.000. Not the tariff itself (invoice.ts); both numbers stay fixed even if the tariff moves.
+ * Correction of invoices issued at one price per student (the earlier tariffs): their total moves to the
+ * tiered tariff, from their own stored student-days (HARGA-02 4.6, ADR 0007). Waits for an owner decision.
  */
-export const REPRICE_FROM = 10_000;
-export const REPRICE_TO = 5_000;
+import { SUBSCRIPTION_TIERS } from '@absah/contracts';
+import { tieredTotal } from './invoice';
+
+export const REPRICE_FROM: readonly number[] = [10_000, 5_000];
 
 export interface StoredInvoice {
   unitPrice: number;
   daysInMonth: number;
+  exemptDays: number;
   studentCount: number;
   billedDays: number;
   total: number;
 }
 
-/** Same rule as computeInvoice: one division, one rounding, on the invoice total. */
-export const totalAt = (unitPrice: number, billedDays: number, daysInMonth: number) => Math.round((unitPrice * billedDays) / daysInMonth);
+export const billableDays = (invoice: StoredInvoice) => invoice.daysInMonth - invoice.exemptDays;
 
-/** The stored lines must explain the stored total; otherwise a person has to look first. */
+export const repricedTotal = (invoice: StoredInvoice) => tieredTotal(SUBSCRIPTION_TIERS, invoice.billedDays, invoice.daysInMonth, billableDays(invoice));
+
+/** The stored lines must explain the stored total at its own price; otherwise a person has to look first. */
 export function linesMatch(invoice: StoredInvoice, lineDays: readonly number[]): boolean {
   const billed = lineDays.reduce((n, d) => n + d, 0);
-  return lineDays.length === invoice.studentCount && billed === invoice.billedDays && totalAt(invoice.unitPrice, billed, invoice.daysInMonth) === invoice.total;
+  return (
+    lineDays.length === invoice.studentCount &&
+    billed === invoice.billedDays &&
+    billed > 0 &&
+    billed <= invoice.studentCount * billableDays(invoice) &&
+    Math.round((invoice.unitPrice * billed) / invoice.daysInMonth) === invoice.total
+  );
 }
