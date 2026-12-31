@@ -1,7 +1,7 @@
 import { schema } from '@absah/db';
 import { and, eq, sql } from 'drizzle-orm';
 import { uuidv7 } from 'uuidv7';
-import { afterAll, beforeAll, describe, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { getDb, withTenant } from '../src/shared/db';
 import { buildTestApp, enableTotp, signIn, type Agent } from './harness';
 import { expectRefusedLikeANewRequest, expectReplayed, keep, type Kept } from './replay-helpers';
@@ -110,12 +110,38 @@ describe.each([
 });
 
 describe('replay for a guru who became admin', () => {
-  it('does not post for them again: admins only read (403)', async () => {
-    const posted = await call(promoted, `/students/${child}/messages`, { body: 'Pesan sebelum jadi admin' });
+  let calls: Kept[];
+  beforeAll(async () => {
+    calls = await postAndRetract(promoted);
     await getDb().db.update(schema.memberships).set({ role: 'admin' }).where(and(eq(schema.memberships.schoolId, school), eq(schema.memberships.userId, promoted.id)));
     await withTenant({ schoolId: school, userId: null }, (tx) => tx.delete(schema.scheduleSlots).where(eq(schema.scheduleSlots.teacherId, promoted.id)));
     await enableTotp(promoted.agent);
-    await expectRefusedLikeANewRequest([posted], 403);
+  });
+
+  it.each([
+    ['posting', 0],
+    ['retracting', 1],
+  ])('answers %s like a new request: admins only read (403)', async (_route, i) => {
+    await expectRefusedLikeANewRequest(calls.slice(i, i + 1), 403);
+  });
+
+  it('still lets them open the thread as admin, and audits it', async () => {
+    const viewed = () =>
+      getDb().db.select().from(schema.auditLogs).where(and(eq(schema.auditLogs.schoolId, school), eq(schema.auditLogs.action, 'liaison.thread_viewed'), eq(schema.auditLogs.actorUserId, promoted.id)));
+    const before = (await viewed()).length;
+    await promoted.agent.get(`/api/v1/liaison/students/${child}`).set('X-School-Id', school).expect(200);
+    expect((await viewed()).length).toBe(before + 1);
+  });
+});
+
+describe('resent service hours', () => {
+  it('are answered again only to an admin', async () => {
+    const boss = await person('Admin Jam Layanan', 'admin');
+    await enableTotp(boss.agent);
+    const kept = await keep((k) => boss.agent.put('/api/v1/liaison/settings').set('X-School-Id', school).set('Idempotency-Key', k).send({ startsAt: '07:00', endsAt: '15:00' }));
+    await expectReplayed([kept]);
+    await getDb().db.update(schema.memberships).set({ role: 'kepsek' }).where(and(eq(schema.memberships.schoolId, school), eq(schema.memberships.userId, boss.id)));
+    await expectRefusedLikeANewRequest([kept], 403);
   });
 });
 

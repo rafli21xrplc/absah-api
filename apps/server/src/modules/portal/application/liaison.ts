@@ -58,11 +58,11 @@ async function posterRole(tx: Tx, actor: Actor, studentId: string): Promise<Liai
   return role;
 }
 
-/** The actor's own message, in a thread they may still open. */
+/** The actor's own message, in a thread they still write in (an admin who only reads it may not). */
 async function ownMessage(tx: Tx, actor: Actor, messageId: string) {
   const m = await lockMessage(tx, messageId);
   if (!m || m.senderId !== actor.userId) throw new NotFoundError('Pesan tidak ditemukan.');
-  await access(tx, actor, m.studentId);
+  await posterRole(tx, actor, m.studentId);
   return m;
 }
 
@@ -153,8 +153,12 @@ export function getSettings(actor: Actor): Promise<LiaisonSettings> {
   });
 }
 
-export function updateSettings(actor: Actor, auditCtx: AuditContext, input: UpdateLiaisonSettingsRequest): Promise<LiaisonSettings> {
+export function assertSettingsAdmin(actor: Actor): void {
   if (!isAdmin.allows(actor)) throw new ForbiddenError('Jam layanan diatur oleh admin.');
+}
+
+export function updateSettings(actor: Actor, auditCtx: AuditContext, input: UpdateLiaisonSettingsRequest): Promise<LiaisonSettings> {
+  assertSettingsAdmin(actor);
   return withTenant(scope(actor), async (tx) => {
     const before = await readSettings(tx);
     await writeSettings(tx, actor.schoolId, actor.userId, input);

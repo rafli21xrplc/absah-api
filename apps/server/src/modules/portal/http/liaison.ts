@@ -6,10 +6,11 @@ import { getActor } from '../../../shared/context';
 import { sendContract } from '../../../shared/http';
 import { idempotent } from '../../../shared/idempotency';
 import { resolveContext, type Auth } from '../../platform';
-import { assertCanPost, assertCanRetract, findStudents, getSettings, getThread, listThreads, postMessage, readThread, retract, updateSettings } from '../application/liaison';
+import { assertCanPost, assertCanRetract, assertSettingsAdmin, findStudents, getSettings, getThread, listThreads, postMessage, readThread, retract, updateSettings } from '../application/liaison';
 
 const postWrite = idempotent({ authorizeReplay: (req) => assertCanPost(getActor(req), LiaisonStudentParam.parse(req.params).studentId) });
 const retractWrite = idempotent({ authorizeReplay: (req) => assertCanRetract(getActor(req), LiaisonMessageParam.parse(req.params).messageId) });
+const settingsWrite = idempotent({ authorizeReplay: (req) => assertSettingsAdmin(getActor(req)) });
 
 /** Buku penghubung (ORT-07): orang tua in the PWA, wali kelas and guru mapel on the staff web. */
 export function liaisonRouter(auth: Auth): Router {
@@ -43,7 +44,7 @@ export function liaisonRouter(auth: Auth): Router {
   router.get('/liaison/settings', ...guard, async (req, res) => {
     sendContract(res, LiaisonSettings, await getSettings(getActor(req)));
   });
-  router.put('/liaison/settings', ...guard, idempotent(), async (req, res) => {
+  router.put('/liaison/settings', ...guard, settingsWrite, async (req, res) => {
     const actor = getActor(req);
     sendContract(res, LiaisonSettings, await updateSettings(actor, auditContext(req, actor), UpdateLiaisonSettingsRequest.parse(req.body)));
   });
