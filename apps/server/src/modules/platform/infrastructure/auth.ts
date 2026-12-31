@@ -44,6 +44,8 @@ export function createAuth({ db, config, messageSender }: AuthDeps) {
       },
     }),
     emailAndPassword: { enabled: true, disableSignUp: true, minPasswordLength: 10 },
+    // Better Auth serves these by default; the app offers none of them (SEC-03).
+    disabledPaths: ['/request-password-reset', '/phone-number/request-password-reset', '/phone-number/reset-password'],
     session: { expiresIn: 60 * 60 * 24 * 7, updateAge: 60 * 60 * 24 },
     rateLimit: {
       enabled: config.AUTH_RATE_LIMIT,
