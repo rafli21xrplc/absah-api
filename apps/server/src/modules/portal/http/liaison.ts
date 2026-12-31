@@ -6,7 +6,10 @@ import { getActor } from '../../../shared/context';
 import { sendContract } from '../../../shared/http';
 import { idempotent } from '../../../shared/idempotency';
 import { resolveContext, type Auth } from '../../platform';
-import { findStudents, getSettings, getThread, listThreads, postMessage, readThread, retract, updateSettings } from '../application/liaison';
+import { assertCanPost, assertCanRetract, findStudents, getSettings, getThread, listThreads, postMessage, readThread, retract, updateSettings } from '../application/liaison';
+
+const postWrite = idempotent(undefined, { authorizeReplay: (req) => assertCanPost(getActor(req), LiaisonStudentParam.parse(req.params).studentId) });
+const retractWrite = idempotent(undefined, { authorizeReplay: (req) => assertCanRetract(getActor(req), LiaisonMessageParam.parse(req.params).messageId) });
 
 /** Buku penghubung (ORT-07): orang tua in the PWA, wali kelas and guru mapel on the staff web. */
 export function liaisonRouter(auth: Auth): Router {
@@ -23,7 +26,7 @@ export function liaisonRouter(auth: Auth): Router {
     const actor = getActor(req);
     sendContract(res, LiaisonThread, await getThread(actor, auditContext(req, actor), LiaisonStudentParam.parse(req.params).studentId));
   });
-  router.post('/liaison/students/:studentId/messages', ...guard, idempotent(), async (req, res) => {
+  router.post('/liaison/students/:studentId/messages', ...guard, postWrite, async (req, res) => {
     const actor = getActor(req);
     const { studentId } = LiaisonStudentParam.parse(req.params);
     sendContract(res, LiaisonThread, await postMessage(actor, auditContext(req, actor), studentId, PostLiaisonMessageRequest.parse(req.body)));
@@ -33,7 +36,7 @@ export function liaisonRouter(auth: Auth): Router {
     await readThread(getActor(req), LiaisonStudentParam.parse(req.params).studentId);
     res.status(204).end();
   });
-  router.post('/liaison/messages/:messageId/retract', ...guard, idempotent(), async (req, res) => {
+  router.post('/liaison/messages/:messageId/retract', ...guard, retractWrite, async (req, res) => {
     const actor = getActor(req);
     sendContract(res, LiaisonThread, await retract(actor, auditContext(req, actor), LiaisonMessageParam.parse(req.params).messageId));
   });

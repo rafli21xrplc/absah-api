@@ -50,11 +50,13 @@ function patch(agent: Agent, membershipId: string, body: unknown, idemKey?: stri
   return req.send(body as object);
 }
 
+/** Oldest first. By id, not created_at: UUIDv7 from the app process only goes up, so two rows never tie. */
 const auditRows = (membershipId: string) =>
   getDb()
     .db.select()
     .from(schema.auditLogs)
-    .where(and(eq(schema.auditLogs.schoolId, school), eq(schema.auditLogs.entityId, membershipId)));
+    .where(and(eq(schema.auditLogs.schoolId, school), eq(schema.auditLogs.entityId, membershipId)))
+    .orderBy(schema.auditLogs.id);
 
 describe('idempotent()', () => {
   it('requires a well-formed Idempotency-Key', async () => {
