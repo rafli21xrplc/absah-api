@@ -3,10 +3,11 @@ import { Router } from 'express';
 import { auditContext } from '../../../shared/audit';
 import { getActor } from '../../../shared/context';
 import { sendContract } from '../../../shared/http';
-import { idempotent } from '../../../shared/idempotency';
+import { idempotent, replayAllowedBy } from '../../../shared/idempotency';
 import { resolveContext, type Auth } from '../../platform';
-import { getStudentContacts, updateStudentContacts } from '../application/contacts';
+import { assertMayManageContacts, getStudentContacts, updateStudentContacts } from '../application/contacts';
 import { listClasses, listStudents, updateEnrollmentStatus } from '../application/registry';
+import { canManageStudentData } from '../domain/policies';
 
 export function registryRouter(auth: Auth): Router {
   const router = Router();
@@ -21,7 +22,7 @@ export function registryRouter(auth: Auth): Router {
     sendContract(res, ClassList, await listClasses(getActor(req)));
   });
 
-  router.patch('/enrollments/:enrollmentId', school, idempotent(), async (req, res) => {
+  router.patch('/enrollments/:enrollmentId', school, idempotent({ authorizeReplay: replayAllowedBy(canManageStudentData) }), async (req, res) => {
     const { enrollmentId } = EnrollmentIdParam.parse(req.params);
     const input = UpdateEnrollmentRequest.parse(req.body);
     const actor = getActor(req);
@@ -32,7 +33,8 @@ export function registryRouter(auth: Auth): Router {
     sendContract(res, StudentContacts, await getStudentContacts(auth, getActor(req), StudentIdParam.parse(req.params).studentId));
   });
 
-  router.put('/students/:studentId/contacts', school, idempotent(), async (req, res) => {
+  const contactsWrite = idempotent({ authorizeReplay: (req) => assertMayManageContacts(getActor(req), StudentIdParam.parse(req.params).studentId) });
+  router.put('/students/:studentId/contacts', school, contactsWrite, async (req, res) => {
     const actor = getActor(req);
     const input = UpdateStudentContactsRequest.parse(req.body);
     sendContract(res, StudentContacts, await updateStudentContacts(auth, actor, auditContext(req, actor), StudentIdParam.parse(req.params).studentId, input));

@@ -2,10 +2,9 @@ import { CreatedWebhook, CreateWebhookRequest, UpdateWebhookRequest, Webhook, We
 import { Router } from 'express';
 import { auditContext } from '../../../shared/audit';
 import { requireCap } from '../../../shared/capability';
-import { authorize } from '../../../shared/authorize';
 import { getActor } from '../../../shared/context';
 import { sendContract } from '../../../shared/http';
-import { idempotent } from '../../../shared/idempotency';
+import { idempotent, replayAllowedBy } from '../../../shared/idempotency';
 import { resolveContext, type Auth } from '../../platform';
 import { createWebhookEndpoint, deleteWebhookEndpoint, listWebhookDeliveries, listWebhookEndpoints, testWebhookEndpoint, updateWebhookEndpoint } from '../application/webhooks';
 import { canManageIntegrations } from '../domain/policies';
@@ -14,7 +13,7 @@ import { canManageIntegrations } from '../domain/policies';
 export function webhooksRouter(auth: Auth): Router {
   const router = Router();
   const admin = [resolveContext(auth, { school: 'required' }), requireCap('platform.openApi')];
-  const secretOnce = idempotent({ authorizeReplay: (req) => authorize(getActor(req), canManageIntegrations), answer: 'once' });
+  const secretOnce = idempotent({ authorizeReplay: replayAllowedBy(canManageIntegrations), answer: 'once' });
 
   router.get('/integrations/webhooks', ...admin, async (req, res) => {
     res.set('Cache-Control', 'no-store');

@@ -3,10 +3,12 @@ import { IDEMPOTENCY_KEY_HEADER, IDEMPOTENT_REPLAYED_HEADER, IdempotencyKey } fr
 import { schema, sensitive, type Tx } from '@absah/db';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import type { Request, RequestHandler, Response } from 'express';
+import { authorize } from './authorize';
 import { canonicalJson } from './canonical-json';
-import { getCtx } from './context';
+import { getActor, getCtx } from './context';
 import { withTenant } from './db';
 import { ConflictError, IdempotencyInProgressError, IdempotencyKeyReusedError, ValidationError } from './errors';
+import type { Policy } from './policy';
 
 /** How long a key (and its stored response) is kept. */
 export const IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
@@ -47,6 +49,9 @@ const userScope: IdempotencyScopeOf = (req) => {
 
 /** Throw what a new request would get (403 or 404) to refuse the caller. */
 export type ReplayCheck = (req: Request) => void | Promise<void>;
+
+/** For routes whose use case asks only for a role: the same policy, asked again. */
+export const replayAllowedBy = (policy: Policy): ReplayCheck => (req) => authorize(getActor(req), policy);
 
 export interface IdempotencyOptions {
   /** Runs only when a stored answer is about to be replayed. */
