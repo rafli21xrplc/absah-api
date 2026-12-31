@@ -1,5 +1,5 @@
 import { schema } from '@absah/db';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { getDb, withTenant } from '../src/shared/db';
 import { buildTestApp } from './harness';
@@ -41,6 +41,15 @@ describe('billing tables', () => {
       expect(await tx.select().from(schema.invoiceLines)).toHaveLength(0);
       expect(await tx.select().from(schema.payments)).toHaveLength(0);
     });
+  });
+
+  it('take a tariff as a list or nothing at all', async () => {
+    const insert = (month: string, tiers: unknown) => withTenant(app(b), (tx) => tx.insert(schema.invoices).values({ ...invoice(b, month), tiers: tiers as never }));
+    await insert('2027-03', [{ upTo: null, price: 2_500 }]);
+    await insert('2027-04', null);
+    for (const wrong of [{ price: 2_500 }, 2_500, sql`'null'::jsonb`]) {
+      await expect(insert('2027-05', wrong)).rejects.toMatchObject({ cause: { constraint: 'invoices_tiers_check' } });
+    }
   });
 
   it('record a provider transaction once', async () => {

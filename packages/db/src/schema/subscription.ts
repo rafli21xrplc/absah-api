@@ -1,6 +1,6 @@
-import { INVOICE_STATUSES, PAYMENT_METHODS, PAYMENT_STATUSES } from '@absah/contracts';
+import { INVOICE_STATUSES, PAYMENT_METHODS, PAYMENT_STATUSES, type SubscriptionTier } from '@absah/contracts';
 import { sql } from 'drizzle-orm';
-import { bigint, char, date, index, integer, numeric, pgEnum, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { bigint, char, check, date, index, integer, jsonb, numeric, pgEnum, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import { students } from './academic';
 import { user } from './auth';
 import { createdAt, id, schoolId } from './_shared';
@@ -27,6 +27,8 @@ export const invoices = pgTable(
     month: char('month', { length: 7 }).notNull(),
     daysInMonth: integer('days_in_month').notNull(),
     unitPrice: rupiah('unit_price').notNull(),
+    /** Tariff copied at issue. Null = an older invoice at one unitPrice. */
+    tiers: jsonb('tiers').$type<readonly SubscriptionTier[]>(),
     exemptDays: integer('exempt_days').notNull(),
     studentCount: integer('student_count').notNull(),
     billedDays: integer('billed_days').notNull(),
@@ -36,7 +38,11 @@ export const invoices = pgTable(
     dueOn: date('due_on').notNull(),
     paidAt: at('paid_at'),
   },
-  (t) => [unique('invoices_school_id_month_key').on(t.schoolId, t.month), index('invoices_school_id_status_idx').on(t.schoolId, t.status)],
+  (t) => [
+    unique('invoices_school_id_month_key').on(t.schoolId, t.month),
+    index('invoices_school_id_status_idx').on(t.schoolId, t.status),
+    check('invoices_tiers_check', sql`jsonb_typeof(${t.tiers}) = 'array'`),
+  ],
 );
 
 /** One student of an invoice: billed days and the exact share before rounding. */

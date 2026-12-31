@@ -13953,6 +13953,16 @@
                 "amount"
               ]
             }
+          },
+          "tiers": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/InvoiceTier"
+            },
+            "default": null
           }
         },
         "required": [
@@ -13969,6 +13979,39 @@
           "dueOn",
           "paidAt",
           "lines"
+        ]
+      },
+      "InvoiceTier": {
+        "type": "object",
+        "properties": {
+          "from": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "upTo": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "exclusiveMinimum": 0
+          },
+          "price": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "students": {
+            "type": "string"
+          },
+          "amount": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "upTo",
+          "price",
+          "students",
+          "amount"
         ]
       },
       "Payment": {

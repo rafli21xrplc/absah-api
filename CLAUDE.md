@@ -921,11 +921,16 @@ e-Rapor / RDM = report-card systems (MoE / madrasah); yayasan = foundation ownin
   them outside the repo and delete them after go-live.
 
 ## Workspace billing (BIL, modules/subscription, packages/db/src/schema/subscription.ts)
-- Pure rules in domain/invoice.ts computeInvoice(enrollments, exemptDays, month): Rp5.000 per active
-  student per month, pro rata per calendar day (active days / days in month), a student counts once per
-  day across enrollments, billing_exempt days are not billed, rounded once on the total (never per
-  student). Table tests in invoice.test.ts; change the rules only together with them. The tariff is
-  PRICE_PER_STUDENT_MONTH only; an issued invoice keeps its stored unitPrice and is never recomputed.
+- Pure rules in domain/invoice.ts computeInvoice(enrollments, exemptDays, month): tiered per active student per
+  month (Rp2.500 for students 1-300, Rp2.000 for 301-600, Rp1.500 above; HARGA-02, ADR 0007), pro rata per
+  calendar day, a student counts once per day across enrollments, billing_exempt days are not billed, rounded
+  once on the total (never per student). With B billed student-days, D days in the month and E = D - exempt days,
+  a tier holds up to upTo x E student-days (tierDays) and total = round(sum(price x days) / D); every
+  student-day carries the same share on the lines. Table tests in invoice.test.ts; change the rules only
+  together with them. The tariff is SUBSCRIPTION_TIERS (@absah/contracts) only; an issued invoice copies it into
+  invoices.tiers (null = older invoice at one unitPrice), is shown from that copy and is never recomputed.
+  unit_price of a tiered invoice is the first tier's price, not a multiplier. InvoiceDetail.tiers carries the
+  per-tier breakdown: the app does not calculate money.
 - invoices (one per school and month, whole rupiah, status issued|paid|void), invoice_lines (days +
   exact share numeric(14,4)), payments (VA/QRIS attempt; unique (provider, provider_txn_id) so a
   webhook delivered twice records one payment). The app role cannot delete invoices or lines, nor

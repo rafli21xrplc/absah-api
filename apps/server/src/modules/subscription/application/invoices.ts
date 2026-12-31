@@ -1,11 +1,11 @@
-import type { Invoice, InvoiceDetail, InvoiceList } from '@absah/contracts';
+import type { Invoice, InvoiceDetail, InvoiceList, InvoiceTier, SubscriptionTier } from '@absah/contracts';
 import type { Logger } from 'pino';
 import { authorize } from '../../../shared/authorize';
 import { withPlatform, withTenant } from '../../../shared/db';
 import { NotFoundError } from '../../../shared/errors';
 import type { Actor } from '../../../shared/policy';
 import { addDays, schoolDate } from '../../../shared/school-date';
-import { computeInvoice, monthRange, previousMonth } from '../domain/invoice';
+import { computeInvoice, monthRange, previousMonth, tierDays } from '../domain/invoice';
 import { canReadBilling } from '../domain/policies';
 import { billingSchools, enrollmentsInMonth, exemptDaysInMonth, findInvoice, insertInvoice, invoiceLines, listInvoices, type InvoiceRow } from '../infrastructure/invoice-repo';
 
@@ -50,6 +50,15 @@ export async function issueDueInvoices(now = new Date(), logger?: Logger): Promi
 
 const toInvoice = (r: InvoiceRow): Invoice => ({ ...r, issuedAt: r.issuedAt.toISOString(), paidAt: r.paidAt?.toISOString() ?? null });
 
+/** The stored tariff applied to the stored student-days, never today's tariff. */
+function tierBreakdown(tiers: readonly SubscriptionTier[], billedDays: number, billableDays: number): InvoiceTier[] {
+  return tierDays(tiers, billedDays, billableDays).map(({ days, ...tier }) => ({
+    ...tier,
+    students: (days / billableDays).toFixed(4),
+    amount: ((tier.price * days) / billableDays).toFixed(4),
+  }));
+}
+
 export function invoicesFor(actor: Actor): Promise<InvoiceList> {
   authorize(actor, canReadBilling);
   return withTenant(tenant(actor), async (tx) => ({ items: (await listInvoices(tx)).map(toInvoice) }));
@@ -60,6 +69,11 @@ export function invoiceDetail(actor: Actor, invoiceId: string): Promise<InvoiceD
   return withTenant(tenant(actor), async (tx) => {
     const row = await findInvoice(tx, invoiceId);
     if (!row) throw new NotFoundError('Tagihan tidak ditemukan.');
-    return { ...toInvoice(row), lines: await invoiceLines(tx, invoiceId) };
+    const { tiers, ...invoice } = row;
+    return {
+      ...toInvoice(invoice),
+      tiers: tiers && tierBreakdown(tiers, invoice.billedDays, invoice.daysInMonth - invoice.exemptDays),
+      lines: await invoiceLines(tx, invoiceId),
+    };
   });
 }

@@ -1,12 +1,45 @@
 /**
  * Workspace billing (BIL): pure rules, docs/prompts.md prompt 4.3.
- * - Rp5.000 per active student per month, every feature included. Issued invoices keep their own unitPrice.
- * - Pro rata per calendar day: active 10 of 31 days = 10/31 x Rp5.000.
+ * - Per active student per month, every feature included, by tier (SUBSCRIPTION_TIERS): each price is for the
+ *   students within its tier. Issued invoices keep their own copy of the tariff.
+ * - Pro rata per calendar day: active 10 of 31 days = 10/31 of a student.
  * - Days marked billing_exempt (long year-end break, set by the Absah team) are not billed.
  * - Rounded to the nearest rupiah on the invoice total, never per student.
  */
 
-export const PRICE_PER_STUDENT_MONTH = 5_000;
+import { SUBSCRIPTION_TIERS, type SubscriptionTier } from '@absah/contracts';
+
+/** The student-days of an invoice that fall in one tier. */
+export interface TierDays {
+  from: number;
+  upTo: number | null;
+  price: number;
+  days: number;
+}
+
+/**
+ * Splits billed student-days over the tiers. A tier holds up to (students x billable days of the month), so the
+ * result does not depend on the order of students, and exempt days shrink every tier alike. Unused tiers are left out.
+ */
+export function tierDays(tiers: readonly SubscriptionTier[], billedDays: number, billableDays: number): TierDays[] {
+  let from = 1;
+  let below = 0;
+  return tiers.flatMap(({ upTo, price }) => {
+    const upToHere = upTo === null ? billedDays : Math.min(billedDays, upTo * billableDays);
+    const tier = { from, upTo, price, days: upToHere - below };
+    below = upToHere;
+    from = (upTo ?? 0) + 1;
+    return tier.days > 0 ? [tier] : [];
+  });
+}
+
+/** Rupiah-days (an integer): price x student-days, summed over the tiers. */
+export const tieredNumerator = (tiers: readonly SubscriptionTier[], billedDays: number, billableDays: number) =>
+  tierDays(tiers, billedDays, billableDays).reduce((n, t) => n + t.price * t.days, 0);
+
+/** One division, one rounding. */
+export const tieredTotal = (tiers: readonly SubscriptionTier[], billedDays: number, daysInMonth: number, billableDays: number) =>
+  Math.round(tieredNumerator(tiers, billedDays, billableDays) / daysInMonth);
 
 /** One enrollment of a student: inclusive school dates; to null = still enrolled. */
 export interface EnrollmentPeriod {
@@ -26,7 +59,9 @@ export interface InvoiceLine {
 export interface ComputedInvoice {
   month: string;
   daysInMonth: number;
+  /** The first tier's price; the total follows `tiers`. */
   unitPrice: number;
+  tiers: readonly SubscriptionTier[];
   exemptDays: number;
   lines: InvoiceLine[];
   billedDays: number;
@@ -77,19 +112,21 @@ export function computeInvoice(enrollments: readonly EnrollmentPeriod[], exemptD
     for (let d = from; d <= to; d += 1) if (!exempt.has(d)) days.add(d);
     daysOf.set(e.studentId, days);
   }
-  const lines = [...daysOf.entries()]
-    .filter(([, days]) => days.size > 0)
-    .map(([studentId, days]) => ({ studentId, days: days.size, amount: (PRICE_PER_STUDENT_MONTH * days.size) / last }))
-    .sort((a, b) => a.studentId.localeCompare(b.studentId));
-  const billedDays = lines.reduce((n, l) => n + l.days, 0);
+  const billed = [...daysOf.entries()].filter(([, days]) => days.size > 0).sort(([a], [b]) => a.localeCompare(b));
+  const billedDays = billed.reduce((n, [, days]) => n + days.size, 0);
+  const billableDays = last - exempt.size;
+  const numerator = tieredNumerator(SUBSCRIPTION_TIERS, billedDays, billableDays);
+  // Every student-day carries the same share of the total, whichever tier it happened to fill.
+  const lines = billed.map(([studentId, days]) => ({ studentId, days: days.size, amount: (numerator * days.size) / (last * billedDays) }));
   return {
     month,
     daysInMonth: last,
-    unitPrice: PRICE_PER_STUDENT_MONTH,
+    unitPrice: SUBSCRIPTION_TIERS[0]?.price ?? 0,
+    tiers: SUBSCRIPTION_TIERS,
     exemptDays: exempt.size,
     lines,
     billedDays,
     // Integer numerator, one division, one rounding: exact for any realistic school size.
-    total: Math.round((PRICE_PER_STUDENT_MONTH * billedDays) / last),
+    total: tieredTotal(SUBSCRIPTION_TIERS, billedDays, last, billableDays),
   };
 }
