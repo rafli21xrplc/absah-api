@@ -34,10 +34,10 @@ type Claim =
  * double-apply also need a natural guard (unique constraint or state check), as membership
  * status changes have.
  *
- * A replay never reaches the handler, so checks made inside a use case do not run again. A route
- * whose answer only some people may read passes authorizeReplay (the rule of its use case, about
- * rights only, never about the state of the data). A route whose answer holds a secret also passes
- * answer 'once': its success is kept without the body and a resend gets 409 shown_once (ADR 0006).
+ * A replay never reaches the handler, so checks made inside a use case do not run again. Every route
+ * therefore names its authorizeReplay: the rule of its use case, about rights only, never about the
+ * state of the data (or replayToCaller). A route whose answer holds a secret also passes answer
+ * 'once': its success is kept without the body and a resend gets 409 shown_once (ADR 0006).
  */
 /** The caller an Idempotency-Key belongs to: the signed-in user by default. */
 export type IdempotencyScopeOf = (req: Request) => Scope;
@@ -47,8 +47,10 @@ const userScope: IdempotencyScopeOf = (req) => {
   return { schoolId: ctx.schoolId, userId: ctx.userId };
 };
 
-/** Throw what a new request would get (403 or 404) to refuse the caller. */
-/** `kept` is the stored answer (parsed), for answers whose rows the request alone does not name. */
+/**
+ * Throws what a new request would get (403 or 404) to refuse the caller. `kept` is the stored answer
+ * (parsed), for answers whose rows the request alone does not name.
+ */
 export type ReplayCheck = (req: Request, kept: unknown) => void | Promise<void>;
 
 /** For routes whose use case asks only for a role: the same policy, asked again. */
@@ -59,14 +61,14 @@ export const replayToCaller: ReplayCheck = () => undefined;
 
 export interface IdempotencyOptions {
   /** Runs only when a stored answer is about to be replayed. */
-  authorizeReplay?: ReplayCheck;
+  authorizeReplay: ReplayCheck;
   /** Who owns the keys, e.g. a kiosk device (kioskIdempotencyScope); the signed-in user by default. */
   scopeOf?: IdempotencyScopeOf;
   /** 'once' for answers that hold a secret; 'stored' by default. */
   answer?: 'stored' | 'once';
 }
 
-export function idempotent({ authorizeReplay, scopeOf = userScope, answer = 'stored' }: IdempotencyOptions = {}): RequestHandler {
+export function idempotent({ authorizeReplay, scopeOf = userScope, answer = 'stored' }: IdempotencyOptions): RequestHandler {
   const once = (status: number) => answer === 'once' && status < 300;
   return async (req, res, next) => {
     try {
@@ -83,7 +85,7 @@ export function idempotent({ authorizeReplay, scopeOf = userScope, answer = 'sto
       const claim = await claimKey(scope, parsed.data, requestHash(req));
 
       if (claim.kind === 'replay') {
-        await authorizeReplay?.(req, claim.body === null ? null : (JSON.parse(claim.body) as unknown));
+        await authorizeReplay(req, claim.body === null ? null : (JSON.parse(claim.body) as unknown));
         res.setHeader('Cache-Control', 'no-store');
         // Also for rows that still hold a secret: the body is never sent again.
         if (once(claim.status)) {
