@@ -11,6 +11,7 @@
     "start:http": "node dist/http.js",
     "start:worker": "node dist/worker.js",
     "school:create": "tsx src/entrypoints/create-school.ts",
+    "account:reset-password": "tsx src/entrypoints/reset-password.ts",
     "attendance:generate": "tsx src/entrypoints/generate-sessions.ts",
     "billing:exempt": "tsx src/entrypoints/billing-exempt.ts",
     "billing:issue": "tsx src/entrypoints/billing-issue.ts",

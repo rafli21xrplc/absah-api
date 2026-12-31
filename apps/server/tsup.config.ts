@@ -5,6 +5,7 @@ export default defineConfig({
     http: 'src/entrypoints/http.ts',
     worker: 'src/entrypoints/worker.ts',
     'create-school': 'src/entrypoints/create-school.ts',
+    'reset-password': 'src/entrypoints/reset-password.ts',
   },
   format: ['esm'],
   platform: 'node',

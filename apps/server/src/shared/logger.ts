@@ -58,7 +58,7 @@ export function createLogger(
 
 export type { Logger };
 
-/** Request paths as logged: a TPPK tracking code is a secret of the reporter, so it never reaches a log. */
+/** Request paths as logged: a TPPK tracking code and a password reset token are secrets, so they never reach a log. */
 export function maskPath(path: string): string {
-  return path.replace(/(\/tppk\/reports\/track\/)[^/]+/, '$1[code]');
+  return path.replace(/(\/tppk\/reports\/track\/)[^/]+/, '$1[code]').replace(/(\/auth\/reset-password\/)[^/]+/, '$1[token]');
 }
