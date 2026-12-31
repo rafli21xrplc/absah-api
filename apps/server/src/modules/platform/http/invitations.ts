@@ -6,6 +6,7 @@ import {
   InvitationResponse,
   InvitationTokenRequest,
 } from '@absah/contracts';
+import { fromNodeHeaders } from 'better-auth/node';
 import { Router } from 'express';
 import { auditContext } from '../../../shared/audit';
 import { getActor } from '../../../shared/context';
@@ -25,7 +26,8 @@ export function invitationsRouter(auth: Auth, appUrl: string): Router {
     sendContract(res, InvitationResponse, await inviteMember(auth, actor, auditContext(req, actor), input, appUrl), 201);
   });
 
-  // Public: the token is the credential (256 random bits, 7 days, single use).
+  // Public: the token (256 random bits, 7 days, single use) finds the invitation; accepting with an account that
+  // already has a password also needs that account's session.
   router.post('/invitations/preview', async (req, res) => {
     const { token } = InvitationTokenRequest.parse(req.body);
     sendContract(res, InvitationPreviewResponse, await previewInvitation(auth, token));
@@ -34,7 +36,8 @@ export function invitationsRouter(auth: Auth, appUrl: string): Router {
   router.post('/invitations/accept', async (req, res) => {
     const input = AcceptInvitationRequest.parse(req.body);
     const meta = { requestId: req.requestId, ip: req.clientIp ?? null };
-    sendContract(res, AcceptInvitationResponse, await acceptInvitation(auth, input, meta));
+    const session = await auth.api.getSession({ headers: fromNodeHeaders(req.headers) });
+    sendContract(res, AcceptInvitationResponse, await acceptInvitation(auth, input, meta, session?.user.id ?? null));
   });
 
   return router;

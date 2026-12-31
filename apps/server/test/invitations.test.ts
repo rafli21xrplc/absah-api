@@ -3,6 +3,7 @@ import { and, eq, inArray } from 'drizzle-orm';
 import { uuidv7 } from 'uuidv7';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createSchoolWithAdmin } from '../src/modules/platform';
+import { setInitialPassword } from '../src/modules/platform/infrastructure/users';
 import { getDb } from '../src/shared/db';
 import { buildTestApp, enableTotp, signIn, TEST_ORIGIN, testPhone, type Agent } from './harness';
 
@@ -107,14 +108,14 @@ describe('inviting staff by email', () => {
     expect(ctx.body).toMatchObject({ active: { roles: ['guru'] } });
   });
 
-  it('reuses an existing account, which keeps its own password', async () => {
+  it('reuses an existing account, which signs in first and keeps its own password', async () => {
     const other = await t.staff('Guru Dua Sekolah');
     const res = await invite({ name: 'Nama Lain', email: other.email, role: 'piket' }).expect(201);
     const token = tokenOf(res);
     expect((await preview(token).expect(200)).body).toMatchObject({ name: 'Guru Dua Sekolah', needsPassword: false });
-    await accept({ token }).expect(200);
     const agent = t.agent();
     await signIn(agent, other.email).expect(200);
+    await agent.post('/api/v1/invitations/accept').send({ token }).expect(200);
     await agent.get('/api/v1/me/context').set('X-School-Id', school).expect(200);
   });
 
@@ -186,6 +187,115 @@ describe('validation, roles and idempotency', () => {
       .where(eq(schema.invitations.membershipId, (res.body as { membershipId: string }).membershipId));
     const expired = await accept({ token: tokenOf(res), password: 'kata-sandi-baru-123' }).expect(404);
     expect(expired.body).toMatchObject({ code: 'NOT_FOUND' });
+  });
+});
+
+/** One email invited by two schools: a membership becomes active only for whoever can sign in to the account. */
+describe('accepting with an account that already has a password', () => {
+  const PASSWORD_ONE = 'sandi-pertama-123';
+  const PASSWORD_TWO = 'sandi-kedua-12345';
+  let otherSchool: string;
+  let otherAdmin: Agent;
+
+  beforeAll(async () => {
+    otherSchool = await t.school('smp', 'SMP Undangan Kedua');
+    const a = await t.staff('Admin Kedua');
+    await t.member(otherSchool, a.id, 'admin');
+    otherAdmin = t.agent();
+    await signIn(otherAdmin, a.email).expect(200);
+    await enableTotp(otherAdmin);
+  });
+
+  const inviteTo = async (schoolId: string, agent: Agent, email: string) => {
+    const res = await agent.post('/api/v1/school/invitations').set('X-School-Id', schoolId).set('Idempotency-Key', `inv-${uuidv7()}`).send({ name: 'Bu Dua', email, role: 'guru' }).expect(201);
+    return { token: tokenOf(res), membershipId: (res.body as { membershipId: string }).membershipId };
+  };
+  const credentials = async (email: string) =>
+    getDb()
+      .db.select({ id: schema.account.id })
+      .from(schema.account)
+      .innerJoin(schema.user, eq(schema.user.id, schema.account.userId))
+      .where(and(eq(schema.user.email, email), eq(schema.account.providerId, 'credential')));
+
+  /** The pending membership stays closed: refused without a session, and the account cannot use the school. */
+  async function expectSignInFirst(pending: { token: string; membershipId: string }, email: string, schoolId: string) {
+    const res = await accept({ token: pending.token }).expect(401);
+    expect(res.body).toMatchObject({ code: 'UNAUTHENTICATED', message: 'Masuk dulu dengan email yang diundang, lalu buka lagi tautan undangan ini.' });
+    await accept({ token: pending.token, password: PASSWORD_TWO }).expect(401);
+    expect(await membership(pending.membershipId)).toMatchObject({ status: 'invited' });
+    const agent = t.agent();
+    await signIn(agent, email, PASSWORD_ONE).expect(200);
+    await agent.get('/api/v1/me/context').set('X-School-Id', schoolId).expect(403);
+  }
+
+  it('asks to sign in when the password was chosen after both invitations', async () => {
+    const email = newEmail();
+    const pending = await inviteTo(school, admin, email);
+    const elsewhere = await inviteTo(otherSchool, otherAdmin, email);
+    await accept({ token: elsewhere.token, password: PASSWORD_ONE }).expect(200);
+    await expectSignInFirst(pending, email, school);
+  });
+
+  it('asks to sign in when the password was chosen before this school invited', async () => {
+    const email = newEmail();
+    const elsewhere = await inviteTo(otherSchool, otherAdmin, email);
+    await accept({ token: elsewhere.token, password: PASSWORD_ONE }).expect(200);
+    await expectSignInFirst(await inviteTo(school, admin, email), email, school);
+  });
+
+  it('asks the same of the first admin of a new school, so the setup stays closed', async () => {
+    const email = newEmail();
+    const elsewhere = await inviteTo(otherSchool, otherAdmin, email);
+    await accept({ token: elsewhere.token, password: PASSWORD_ONE }).expect(200);
+    const created = await createSchoolWithAdmin(t.auth, { schoolName: 'SD Baru Kedua', level: 'sd', adminName: 'Bu Kepala', adminEmail: email }, TEST_ORIGIN);
+    extraSchools.push(created.schoolId);
+    const token = created.inviteUrl.split('#')[1] ?? '';
+    await accept({ token }).expect(401);
+    const agent = t.agent();
+    await signIn(agent, email, PASSWORD_ONE).expect(200);
+    await agent.get('/api/v1/school/setup').set('X-School-Id', created.schoolId).expect(403);
+  });
+
+  it('refuses another signed-in account and leaves the link for its owner', async () => {
+    const owner = await t.staff('Pemilik Undangan');
+    const pending = await inviteTo(school, admin, owner.email);
+    const res = await guru.post('/api/v1/invitations/accept').send({ token: pending.token }).expect(403);
+    expect(res.body).toMatchObject({ code: 'FORBIDDEN', message: 'Undangan ini untuk akun lain. Keluar, lalu masuk dengan email yang diundang.' });
+    expect(await membership(pending.membershipId)).toMatchObject({ status: 'invited' });
+    const agent = t.agent();
+    await signIn(agent, owner.email).expect(200);
+    await agent.post('/api/v1/invitations/accept').send({ token: pending.token }).expect(200);
+    expect(await membership(pending.membershipId)).toMatchObject({ status: 'active' });
+  });
+
+  it('lets the invitee finish after the password was saved but the acceptance did not go through', async () => {
+    const email = newEmail();
+    const pending = await inviteTo(school, admin, email);
+    const [row] = await getDb().db.select({ id: schema.user.id }).from(schema.user).where(eq(schema.user.email, email));
+    expect(await setInitialPassword(t.auth, row?.id ?? '', PASSWORD_ONE)).toBe(true);
+    expect(await setInitialPassword(t.auth, row?.id ?? '', PASSWORD_TWO)).toBe(false);
+    await accept({ token: pending.token, password: PASSWORD_ONE }).expect(401);
+    const agent = t.agent();
+    await signIn(agent, email, PASSWORD_ONE).expect(200);
+    await agent.post('/api/v1/invitations/accept').send({ token: pending.token }).expect(200);
+    expect(await membership(pending.membershipId)).toMatchObject({ status: 'active' });
+  });
+
+  it.each([
+    ['two schools’ links', true],
+    ['the same link twice', false],
+  ])('keeps one password when %s are accepted at the same moment', async (_, twoSchools) => {
+    for (let round = 0; round < 3; round += 1) {
+      const email = newEmail();
+      const first = await inviteTo(school, admin, email);
+      const second = twoSchools ? await inviteTo(otherSchool, otherAdmin, email) : first;
+      const results = await Promise.all([accept({ token: first.token, password: PASSWORD_ONE }), accept({ token: second.token, password: PASSWORD_TWO })]);
+      expect(await credentials(email)).toHaveLength(1);
+      expect(results.filter((r) => r.status === 200)).toHaveLength(1);
+      // The other one is told to sign in; 404 when it came after the same link was used.
+      for (const r of results.filter((x) => x.status !== 200)) expect([401, 404]).toContain(r.status);
+      if (twoSchools) expect([await membership(first.membershipId), await membership(second.membershipId)].map((m) => m?.status).sort()).toEqual(['active', 'invited']);
+    }
   });
 });
 

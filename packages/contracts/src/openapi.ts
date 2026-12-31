@@ -371,11 +371,11 @@ function buildRegistry(): OpenAPIRegistry {
     method: 'post',
     path: `${API_BASE_PATH}/invitations/accept`,
     tags: ['platform'],
-    summary: 'Accept an invitation; email accounts without a password choose one (public)',
+    summary: 'Accept an invitation; email accounts without a password choose one, accounts with one must be signed in',
     request: { body: { content: { 'application/json': { schema: AcceptInvitationRequest } } } },
     responses: {
       200: { description: 'Accepted', content: { 'application/json': { schema: AcceptInvitationResponse } } },
-      ...errors(400, 404),
+      ...errors(400, 401, 403, 404),
     },
   });
 

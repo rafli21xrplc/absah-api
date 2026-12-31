@@ -74,6 +74,9 @@ Other modules import ONLY from <module>/index.ts. Cross-module side effects go t
   token is "<schoolId>.<secret>" (only an HMAC stored, 7 days, single use) so preview/accept run in
   withTenant(schoolId) without bypassing RLS. Links use a #fragment and tokens travel in request
   bodies, never in paths. Delivery over WhatsApp/email arrives in 3.2 (event membership.invited).
+  The inviting admin receives the link, so it never speaks for an account that already has a password: accepting
+  then needs that account's session (401 not signed in, 403 another account). Phone-only accounts and accounts
+  choosing their first password accept without one (SEC-02). setInitialPassword writes one password per account.
 
 ## Non-negotiable rules
 1. Every tenant table has school_id uuid not null, an index starting with school_id, and an RLS policy.

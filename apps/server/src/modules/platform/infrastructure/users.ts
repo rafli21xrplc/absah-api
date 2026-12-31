@@ -1,3 +1,6 @@
+import { schema } from '@absah/db';
+import { and, eq, isNotNull, sql } from 'drizzle-orm';
+import { withPlatform } from '../../../shared/db';
 import type { Auth } from './auth';
 
 /**
@@ -19,14 +22,20 @@ export async function createStaffUser(
   return { id: user.id };
 }
 
-/** Adds the email + password login to an account that has none yet. */
-export async function setInitialPassword(auth: Auth, userId: string, password: string): Promise<void> {
-  const ctx = await auth.$context;
-  await ctx.internalAdapter.linkAccount({
-    userId,
-    providerId: 'credential',
-    accountId: userId,
-    password: await ctx.password.hash(password),
+/**
+ * Adds the email + password login to an account that has none; false when it has one by now. Written here and not
+ * through Better Auth's adapter so that the check and the insert are one transaction under a per-account lock.
+ */
+export async function setInitialPassword(auth: Auth, userId: string, password: string): Promise<boolean> {
+  const hash = await (await auth.$context).password.hash(password);
+  const a = schema.account;
+  // withPlatform: a platform table that the app role cannot touch; only this account's row is read or written.
+  return withPlatform(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`first-password:${userId}`}, 0))`);
+    const [existing] = await tx.select({ id: a.id }).from(a).where(and(eq(a.userId, userId), eq(a.providerId, 'credential'), isNotNull(a.password)));
+    if (existing) return false;
+    await tx.insert(a).values({ userId, providerId: 'credential', accountId: userId, password: hash });
+    return true;
   });
 }
 
