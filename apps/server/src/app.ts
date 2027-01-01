@@ -20,7 +20,7 @@ import { apiKeysRouter, openRouter, webhooksRouter } from './modules/integration
 import { invoicesRouter, paymentsRouter, paymentWebhookRouter } from './modules/subscription';
 import { notificationsRouter, preferencesRouter, pushRouter, whatsappWebhookRouter, type WhatsappWebhookConfig } from './modules/notify';
 import { academicRouter, importsRouter, learningGroupsRouter, registryRouter, scheduleImportRouter, scheduleRouter } from './modules/academic';
-import { healthRouter, platformRouter, type Auth } from './modules/platform';
+import { AUTH_POST_PATHS, healthRouter, platformRouter, type Auth } from './modules/platform';
 import { clientIp } from './shared/client-ip';
 import { maskPath } from './shared/logger';
 import { errorHandler, notFoundHandler } from './shared/http';
@@ -71,8 +71,9 @@ export function createApp({ logger, version, auth, ipHeaders, appUrl, storage, k
   );
   app.use('/api/v1/kiosk', kioskCors(kioskOrigins));
   app.use('/api/v1/storage/fs', kioskCors(kioskOrigins));
-  // Better Auth reads the raw body itself, so it is mounted before express.json().
-  app.all('/api/auth/{*splat}', toNodeHandler(auth));
+  // Better Auth reads the raw body itself, so it is mounted before express.json(). Only the listed addresses reach
+  // it; everything else under /api/auth is an ordinary 404.
+  app.post(AUTH_POST_PATHS.map((path) => `/api/auth${path}`), toNodeHandler(auth));
   // Dev/test stand-in for R2 presigned uploads; also reads the raw body, so before express.json().
   if (storage instanceof FsObjectStorage) app.use('/api/v1', fsUploadRouter(storage));
   // Signed over the raw body, so also before express.json().

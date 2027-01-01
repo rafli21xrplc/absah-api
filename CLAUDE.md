@@ -56,7 +56,8 @@ Other modules import ONLY from <module>/index.ts. Cross-module side effects go t
   rate_limit). Names of a school's members come from the view school_member_directory.
 
 ## Auth and request context (apps/server/src/modules/platform)
-- Better Auth at /api/auth/* (mounted before express.json). No public sign-up: accounts are created
+- Better Auth at /api/auth/* (mounted before express.json); only the POST addresses in AUTH_POST_PATHS are served
+  (SEC-04), and a WhatsApp code cannot sign in an account with 2FA. No public sign-up: accounts are created
   with createStaffUser / createPhoneUser (invitations in prompt 1.5). Staff: email + password.
   Parents and industry supervisors: WhatsApp OTP, only for phone numbers already on an account (E.164 +62).
 - Phone-only users get a placeholder email <digits>@phone.absah.invalid; never show or mail it.

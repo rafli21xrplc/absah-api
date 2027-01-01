@@ -175,6 +175,16 @@ describe('operator password reset', () => {
     await save('tautan-karangan').expect(400, /INVALID_TOKEN/);
   });
 
+  it('does not accept the stored row name as a token', async () => {
+    const s = await staff();
+    await issue(s.email);
+    const before = (await state(s.id)).accounts;
+    const name = (await state(s.id)).pending[0]?.identifier ?? '';
+    expect(name).toMatch(/^reset-password-sha256:/);
+    for (const token of [name, name.slice(name.indexOf(':') + 1)]) await save(token).expect(400, /INVALID_TOKEN/);
+    expect((await state(s.id)).accounts).toEqual(before);
+  });
+
   it('keeps 2FA, also on a trusted device and for a sign-in already half done', async () => {
     const s = await staff('admin');
     const device = t.agent();
